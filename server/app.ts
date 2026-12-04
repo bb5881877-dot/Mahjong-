@@ -30,6 +30,7 @@ export interface DatabaseServiceAdapter {
   ): Promise<void>;
   consumeExchangeCode(codeHash: string): Promise<ExchangeCodeRecord | null>;
   getUserSaldo(uid: string): Promise<number>;
+  getUserSaldoRecord?(uid: string): Promise<{ exists: boolean; saldo: number | null }>;
   getUserDisplayMeta?(uid: string): Promise<{ displayName?: string; email?: string }>;
   getMahjongState(uid: string): Promise<MahjongUserState>;
   deductSaldoAtomically(
@@ -118,17 +119,39 @@ function normalizeOrigin(raw: string): string | null {
   }
 }
 
-export function parseSaldoValue(val: unknown): number {
+export function parseSaldoStrict(val: unknown): number | null {
   if (typeof val === 'number' && Number.isFinite(val)) {
     return Math.max(0, Math.floor(val));
   }
-  if (typeof val === 'string' && val.trim() !== '') {
-    const parsed = Number(val.trim());
-    if (Number.isFinite(parsed)) {
-      return Math.max(0, Math.floor(parsed));
+  if (typeof val === 'string') {
+    const raw = val.trim();
+    if (!raw) return null;
+
+    // Plain digits or decimal string like "100000" or "100000.00"
+    if (/^-?\d+(\.\d{1,2})?$/.test(raw)) {
+      const parsed = Number(raw);
+      return Number.isFinite(parsed) ? Math.max(0, Math.floor(parsed)) : null;
+    }
+
+    // Grouped thousands like "100.000", "1.250.000", "250,000", "Rp 100.000"
+    const cleaned = raw.replace(/^rp\.?\s*/i, '').replace(/\s+/g, '');
+    if (/^-?\d{1,3}([.,]\d{3})+$/.test(cleaned)) {
+      const digitsOnly = cleaned.replace(/[.,]/g, '');
+      const parsed = Number(digitsOnly);
+      return Number.isFinite(parsed) ? Math.max(0, Math.floor(parsed)) : null;
+    }
+
+    // Fallback numeric cleanup (strip currency text if unambiguous)
+    const fallbackNum = Number(cleaned.replace(/,/g, ''));
+    if (Number.isFinite(fallbackNum)) {
+      return Math.max(0, Math.floor(fallbackNum));
     }
   }
-  return 0;
+  return null;
+}
+
+export function parseSaldoValue(val: unknown): number {
+  return parseSaldoStrict(val) ?? 0;
 }
 
 export function buildAllowedOrigins(extra?: string[]): Set<string> {
@@ -228,6 +251,18 @@ function createFirebaseAdapters(): {
     async getUserSaldo(uid) {
       const snap = await ctx.db.ref(`users/${uid}/saldo`).once('value');
       return parseSaldoValue(snap.val());
+    },
+
+    async getUserSaldoRecord(uid) {
+      const snap = await ctx.db.ref(`users/${uid}/saldo`).once('value');
+      if (!snap.exists()) {
+        return { exists: false, saldo: null };
+      }
+      const parsed = parseSaldoStrict(snap.val());
+      if (parsed === null) {
+        throw new Error(`Format saldo tidak valid pada users/${uid}/saldo`);
+      }
+      return { exists: true, saldo: parsed };
     },
 
     async getUserDisplayMeta(uid) {
@@ -622,7 +657,7 @@ export function createApiApp(deps: AppDependencies = {}) {
     if (!authCtx) return;
 
     try {
-      const [userRecordResult, saldo, mahjongState, dbMeta] = await Promise.all([
+      const [userRecordResult, saldoRecord, mahjongState, dbMeta] = await Promise.all([
         authCtx.authAdapter
           .getUser(authCtx.user.uid)
           .catch(() => ({
@@ -630,7 +665,11 @@ export function createApiApp(deps: AppDependencies = {}) {
             email: authCtx.user.email,
             displayName: authCtx.user.name,
           })),
-        authCtx.dbAdapter.getUserSaldo(authCtx.user.uid),
+        authCtx.dbAdapter.getUserSaldoRecord
+          ? authCtx.dbAdapter.getUserSaldoRecord(authCtx.user.uid)
+          : authCtx.dbAdapter
+              .getUserSaldo(authCtx.user.uid)
+              .then((val) => ({ exists: true, saldo: val })),
         authCtx.dbAdapter.getMahjongState(authCtx.user.uid),
         authCtx.dbAdapter.getUserDisplayMeta
           ? authCtx.dbAdapter
@@ -652,14 +691,18 @@ export function createApiApp(deps: AppDependencies = {}) {
         uid: authCtx.user.uid,
         email: resolvedEmail,
         displayName: resolvedName,
-        saldo,
+        saldo: saldoRecord.exists ? saldoRecord.saldo : null,
+        saldoExists: saldoRecord.exists,
+        saldoPath: `users/${authCtx.user.uid}/saldo`,
         freeSpins: mahjongState.freeSpins,
         freeSpinBet: mahjongState.freeSpinBet,
       });
-    } catch {
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : undefined;
       res.status(500).json({
         errorCode: 'PROFILE_FETCH_FAILED',
         error: 'Gagal mengambil data akun dan saldo dari Firebase Realtime Database.',
+        detail,
       });
     }
   }

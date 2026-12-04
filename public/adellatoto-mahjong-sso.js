@@ -7,8 +7,18 @@
 (function (global) {
   'use strict';
 
-  var GAME_ORIGIN = 'https://mahjong2-mauve.vercel.app';
-  var EXCHANGE_ENDPOINT = GAME_ORIGIN + '/api/auth/exchange-code';
+  var DEFAULT_GAME_ORIGIN = 'https://mahjong2-mauve.vercel.app';
+  var GAME_ORIGIN = DEFAULT_GAME_ORIGIN;
+  try {
+    if (document.currentScript && document.currentScript.src) {
+      var scriptOrigin = new URL(document.currentScript.src).origin;
+      if (scriptOrigin && scriptOrigin !== 'null') {
+        GAME_ORIGIN = scriptOrigin;
+      }
+    }
+  } catch (_originErr) {
+    GAME_ORIGIN = DEFAULT_GAME_ORIGIN;
+  }
 
   function resolveFirebaseAuth(customAuth) {
     if (customAuth && typeof customAuth.onAuthStateChanged === 'function') {
@@ -25,6 +35,33 @@
       }
     }
     return null;
+  }
+
+  function waitForCurrentUser(auth, timeoutMs) {
+    if (!auth) return Promise.resolve(null);
+    if (auth.currentUser) return Promise.resolve(auth.currentUser);
+    if (typeof auth.onAuthStateChanged !== 'function') {
+      return Promise.resolve(null);
+    }
+
+    return new Promise(function (resolve) {
+      var settled = false;
+      var unsubscribe = function () {};
+      var timer = setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        unsubscribe();
+        resolve(auth.currentUser || null);
+      }, timeoutMs || 1800);
+
+      unsubscribe = auth.onAuthStateChanged(function (user) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        unsubscribe();
+        resolve(user || null);
+      });
+    });
   }
 
   function readTokenFromFirebaseIndexedDb() {
@@ -73,8 +110,9 @@
   }
 
   async function resolveActiveIdToken(auth) {
-    if (auth && auth.currentUser && typeof auth.currentUser.getIdToken === 'function') {
-      return auth.currentUser.getIdToken(true);
+    var user = await waitForCurrentUser(auth, 1800);
+    if (user && typeof user.getIdToken === 'function') {
+      return user.getIdToken(true);
     }
 
     // Fallback for Firebase modular bundles that do not expose auth globally
@@ -98,13 +136,14 @@
     return null;
   }
 
-  async function requestExchangeCode(auth) {
+  async function requestExchangeCode(auth, targetOrigin) {
     var idToken = await resolveActiveIdToken(auth);
     if (!idToken) {
       throw new Error('Pengguna belum login di ADELLATOTO.');
     }
 
-    var res = await fetch(EXCHANGE_ENDPOINT, {
+    var exchangeEndpoint = (targetOrigin || GAME_ORIGIN) + '/api/auth/exchange-code';
+    var res = await fetch(exchangeEndpoint, {
       method: 'POST',
       headers: {
         Authorization: 'Bearer ' + idToken,
@@ -122,7 +161,7 @@
     var opts = options || {};
     var targetOrigin = opts.gameOrigin || GAME_ORIGIN;
     var auth = resolveFirebaseAuth(opts.auth);
-    var code = await requestExchangeCode(auth);
+    var code = await requestExchangeCode(auth, targetOrigin);
     var url = new URL(targetOrigin);
     url.searchParams.set('code', code);
 
@@ -145,11 +184,11 @@
     } catch (_err) {
       return;
     }
-    if (parsed.origin !== GAME_ORIGIN) return;
+    if (parsed.origin !== GAME_ORIGIN && parsed.origin !== DEFAULT_GAME_ORIGIN) return;
 
     var tryRedirect = async function () {
       try {
-        var code = await requestExchangeCode(auth);
+        var code = await requestExchangeCode(auth, parsed.origin);
         parsed.searchParams.set('code', code);
         global.location.replace(parsed.toString());
       } catch (_err) {
@@ -181,7 +220,6 @@
           newTab: el.getAttribute('target') === '_blank',
         }).catch(function (err) {
           console.error('[ADELLATOTO SSO] Gagal membuka Mahjong:', err);
-          // Fallback navigasi agar pengguna tetap melihat pesan/arahan login resmi
           global.location.assign(GAME_ORIGIN);
         });
       });
@@ -189,14 +227,14 @@
   }
 
   global.addEventListener('message', async function (event) {
-    if (event.origin !== GAME_ORIGIN) return;
+    if (event.origin !== GAME_ORIGIN && event.origin !== DEFAULT_GAME_ORIGIN) return;
     var data = event.data;
     if (!data || data.type !== 'ADELLATOTO_REQUEST_AUTH_CODE') return;
     var auth = resolveFirebaseAuth();
     try {
-      var code = await requestExchangeCode(auth);
+      var code = await requestExchangeCode(auth, event.origin);
       if (event.source && typeof event.source.postMessage === 'function') {
-        event.source.postMessage({ type: 'ADELLATOTO_AUTH_CODE', code: code }, GAME_ORIGIN);
+        event.source.postMessage({ type: 'ADELLATOTO_AUTH_CODE', code: code }, event.origin);
       }
     } catch (err) {
       console.error('[ADELLATOTO SSO] Handshake postMessage gagal:', err);

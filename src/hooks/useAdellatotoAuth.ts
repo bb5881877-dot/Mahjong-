@@ -13,11 +13,18 @@ import {
   isFirebaseClientConfigured,
 } from '../lib/firebase';
 
+export type SaldoSyncStatus = 'LOADING' | 'SYNCED' | 'MISSING' | 'ERROR';
+
 export interface AdellatotoUserProfile {
   uid: string;
   email: string | null;
   displayName: string;
-  saldo: number;
+  saldo: number | null;
+  saldoStatus: SaldoSyncStatus;
+  saldoError: string | null;
+  saldoErrorCode: string | null;
+  saldoPath: string;
+  saldoSource: 'rtdb_listener' | 'backend_api' | null;
   freeSpins: number;
   freeSpinBet: number;
 }
@@ -29,14 +36,29 @@ export type AuthStatus =
   | 'AUTHENTICATED'
   | 'CONFIG_MISSING';
 
-function parseClientSaldo(val: unknown): number | null {
+export function parseClientSaldo(val: unknown): number | null {
   if (typeof val === 'number' && Number.isFinite(val)) {
     return Math.max(0, Math.floor(val));
   }
-  if (typeof val === 'string' && val.trim() !== '') {
-    const num = Number(val.trim());
-    if (Number.isFinite(num)) {
-      return Math.max(0, Math.floor(num));
+  if (typeof val === 'string') {
+    const raw = val.trim();
+    if (!raw) return null;
+
+    if (/^-?\d+(\.\d{1,2})?$/.test(raw)) {
+      const num = Number(raw);
+      return Number.isFinite(num) ? Math.max(0, Math.floor(num)) : null;
+    }
+
+    const cleaned = raw.replace(/^rp\.?\s*/i, '').replace(/\s+/g, '');
+    if (/^-?\d{1,3}([.,]\d{3})+$/.test(cleaned)) {
+      const digitsOnly = cleaned.replace(/[.,]/g, '');
+      const num = Number(digitsOnly);
+      return Number.isFinite(num) ? Math.max(0, Math.floor(num)) : null;
+    }
+
+    const fallbackNum = Number(cleaned.replace(/,/g, ''));
+    if (Number.isFinite(fallbackNum)) {
+      return Math.max(0, Math.floor(fallbackNum));
     }
   }
   return null;
@@ -103,9 +125,15 @@ export function buildAdellatotoReturnUrl(): string {
 }
 
 export function useAdellatotoAuth() {
-  const [status, setStatus] = useState<AuthStatus>(
-    isFirebaseClientConfigured() ? 'INITIALIZING' : 'CONFIG_MISSING',
+  const initialLocationExtract = useRef(extractExchangeCodeFromLocation());
+  const pendingInitialExchangeRef = useRef<boolean>(
+    Boolean(initialLocationExtract.current.code),
   );
+
+  const [status, setStatus] = useState<AuthStatus>(() => {
+    if (!isFirebaseClientConfigured()) return 'CONFIG_MISSING';
+    return initialLocationExtract.current.code ? 'AUTHENTICATING' : 'INITIALIZING';
+  });
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<AdellatotoUserProfile | null>(null);
   const [authError, setAuthError] = useState<string | null>(
@@ -117,89 +145,36 @@ export function useAdellatotoAuth() {
     isFirebaseClientConfigured() ? null : 'VITE_FIREBASE_API_KEY_MISSING',
   );
   const inFlightCodeRef = useRef<string | null>(null);
-
-  const redeemOneTimeCode = useCallback(async (rawCode: string) => {
-    const trimmedCode = rawCode.trim();
-    if (!trimmedCode || inFlightCodeRef.current === trimmedCode) {
-      return;
-    }
-
-    const client = getFirebaseClient();
-    if (!client) {
-      setAuthErrorCode('VITE_FIREBASE_API_KEY_MISSING');
-      setAuthError(
-        'Konfigurasi Firebase Client (VITE_FIREBASE_API_KEY) belum diisi di environment.',
-      );
-      setStatus('CONFIG_MISSING');
-      return;
-    }
-
-    inFlightCodeRef.current = trimmedCode;
-    setStatus('AUTHENTICATING');
-    setAuthError(null);
-    setAuthErrorCode(null);
-
-    try {
-      const response = await fetch('/api/auth/redeem-code', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: trimmedCode }),
-      });
-
-      const data = (await response.json()) as {
-        customToken?: string;
-        uid?: string;
-        error?: string;
-        errorCode?: string;
-        detail?: string;
-      };
-
-      if (!response.ok || !data.customToken) {
-        setAuthErrorCode(data.errorCode || `HTTP_${response.status}`);
-        throw new Error(
-          data.detail
-            ? `${data.error || 'Gagal menukar kode login.'} (${data.detail})`
-            : data.error || 'Gagal menukar kode login ADELLATOTO.',
-        );
-      }
-
-      await ensureFirebasePersistence(client.auth);
-      await signInWithCustomToken(client.auth, data.customToken);
-    } catch (err) {
-      const fbCode =
-        err && typeof err === 'object' && 'code' in err && typeof err.code === 'string'
-          ? err.code
-          : null;
-      if (fbCode) {
-        setAuthErrorCode(fbCode);
-      }
-      setAuthError(
-        err instanceof Error ? err.message : 'Autentikasi lintas domain gagal.',
-      );
-      setStatus(
-        client.auth.currentUser ? 'AUTHENTICATED' : 'UNAUTHENTICATED',
-      );
-    } finally {
-      inFlightCodeRef.current = null;
-    }
-  }, []);
+  const backendSaldoFailedRef = useRef<boolean>(false);
 
   const refreshProfile = useCallback(async (userOverride?: User | null) => {
     const client = getFirebaseClient();
     const user = userOverride ?? client?.auth.currentUser;
     if (!user) return;
 
+    const uid = user.uid;
+    const saldoPath = `users/${uid}/saldo`;
+    backendSaldoFailedRef.current = false;
+
     setProfile((prev) =>
-      prev && prev.uid === user.uid
-        ? prev
+      prev && prev.uid === uid
+        ? {
+            ...prev,
+            saldoStatus: prev.saldo !== null ? prev.saldoStatus : 'LOADING',
+          }
         : {
-            uid: user.uid,
+            uid,
             email: user.email ?? null,
             displayName:
               user.displayName ??
               user.email?.split('@')[0] ??
               'Member ADELLATOTO',
-            saldo: 0,
+            saldo: null,
+            saldoStatus: 'LOADING',
+            saldoError: null,
+            saldoErrorCode: null,
+            saldoPath,
+            saldoSource: null,
             freeSpins: 0,
             freeSpinBet: 0,
           },
@@ -213,46 +188,220 @@ export function useAdellatotoAuth() {
           Authorization: `Bearer ${idToken}`,
         },
       });
-      const data = (await res.json()) as AdellatotoUserProfile & {
+      const data = (await res.json()) as {
+        uid?: string;
+        email?: string | null;
+        displayName?: string;
+        saldo?: number | null;
+        saldoExists?: boolean;
+        saldoPath?: string;
+        freeSpins?: number;
+        freeSpinBet?: number;
         error?: string;
         errorCode?: string;
         detail?: string;
       };
+
       if (!res.ok) {
-        setAuthErrorCode(data.errorCode || `HTTP_${res.status}`);
-        throw new Error(
-          data.detail
-            ? `${data.error || 'Gagal memuat saldo pengguna.'} (${data.detail})`
-            : data.error || 'Gagal memuat saldo pengguna.',
-        );
+        const errCode = data.errorCode || `HTTP_${res.status}`;
+        const errMsg = data.detail
+          ? `${data.error || 'Gagal memuat saldo pengguna.'} (${data.detail})`
+          : data.error || 'Gagal memuat saldo pengguna.';
+        backendSaldoFailedRef.current = true;
+        setAuthErrorCode(errCode);
+        setProfile((prev) => {
+          if (prev && prev.uid === uid && prev.saldoSource === 'rtdb_listener' && prev.saldo !== null) {
+            return prev;
+          }
+          return {
+            uid,
+            email: user.email ?? prev?.email ?? null,
+            displayName:
+              prev?.displayName ||
+              user.displayName ||
+              user.email?.split('@')[0] ||
+              'Member ADELLATOTO',
+            saldo: null,
+            saldoStatus: 'ERROR',
+            saldoError: errMsg,
+            saldoErrorCode: errCode,
+            saldoPath,
+            saldoSource: null,
+            freeSpins: prev?.freeSpins ?? 0,
+            freeSpinBet: prev?.freeSpinBet ?? 0,
+          };
+        });
+        return;
       }
 
-      setProfile({
-        uid: data.uid,
-        email: data.email,
-        displayName: data.displayName,
-        saldo: data.saldo,
-        freeSpins: data.freeSpins,
-        freeSpinBet: data.freeSpinBet,
+      const hasServerSaldo =
+        data.saldoExists !== false && typeof data.saldo === 'number' && Number.isFinite(data.saldo);
+
+      setProfile((prev) => {
+        // Keep real-time RTDB listener value if already synced for this exact UID unless server explicitly has fresh value
+        const resolvedSaldo = hasServerSaldo
+          ? data.saldo!
+          : prev && prev.uid === uid && prev.saldoSource === 'rtdb_listener' && prev.saldo !== null
+            ? prev.saldo
+            : null;
+
+        const resolvedStatus: SaldoSyncStatus =
+          resolvedSaldo !== null
+            ? 'SYNCED'
+            : data.saldoExists === false
+              ? 'MISSING'
+              : 'ERROR';
+
+        const missingError =
+          resolvedStatus === 'MISSING'
+            ? `Data saldo tidak ditemukan pada ${data.saldoPath || saldoPath} untuk akun ini.`
+            : null;
+
+        return {
+          uid: data.uid || uid,
+          email: data.email ?? user.email ?? null,
+          displayName:
+            data.displayName ||
+            user.displayName ||
+            user.email?.split('@')[0] ||
+            'Member ADELLATOTO',
+          saldo: resolvedSaldo,
+          saldoStatus: resolvedStatus,
+          saldoError: missingError,
+          saldoErrorCode: resolvedStatus === 'MISSING' ? 'SALDO_PATH_MISSING' : null,
+          saldoPath: data.saldoPath || saldoPath,
+          saldoSource: hasServerSaldo
+            ? prev?.saldoSource === 'rtdb_listener'
+              ? 'rtdb_listener'
+              : 'backend_api'
+            : prev?.saldoSource ?? null,
+          freeSpins: data.freeSpins ?? 0,
+          freeSpinBet: data.freeSpinBet ?? 0,
+        };
       });
       setStatus('AUTHENTICATED');
       setAuthError(null);
       setAuthErrorCode(null);
     } catch (err) {
-      setStatus('AUTHENTICATED');
-      setAuthError(
+      backendSaldoFailedRef.current = true;
+      const message =
         err instanceof Error
           ? err.message
-          : 'Gagal menyinkronkan saldo ADELLATOTO.',
-      );
+          : 'Gagal menyinkronkan saldo ADELLATOTO.';
+      setStatus('AUTHENTICATED');
+      setProfile((prev) => {
+        if (prev && prev.uid === uid && prev.saldoSource === 'rtdb_listener' && prev.saldo !== null) {
+          return prev;
+        }
+        return {
+          uid,
+          email: user.email ?? prev?.email ?? null,
+          displayName:
+            prev?.displayName ||
+            user.displayName ||
+            user.email?.split('@')[0] ||
+            'Member ADELLATOTO',
+          saldo: null,
+          saldoStatus: 'ERROR',
+          saldoError: message,
+          saldoErrorCode: 'PROFILE_NETWORK_ERROR',
+          saldoPath,
+          saldoSource: null,
+          freeSpins: prev?.freeSpins ?? 0,
+          freeSpinBet: prev?.freeSpinBet ?? 0,
+        };
+      });
     }
   }, []);
 
+  const redeemOneTimeCode = useCallback(
+    async (rawCode: string) => {
+      const trimmedCode = rawCode.trim();
+      if (!trimmedCode || inFlightCodeRef.current === trimmedCode) {
+        return;
+      }
+
+      const client = getFirebaseClient();
+      if (!client) {
+        pendingInitialExchangeRef.current = false;
+        setAuthErrorCode('VITE_FIREBASE_API_KEY_MISSING');
+        setAuthError(
+          'Konfigurasi Firebase Client (VITE_FIREBASE_API_KEY) belum diisi di environment.',
+        );
+        setStatus('CONFIG_MISSING');
+        return;
+      }
+
+      inFlightCodeRef.current = trimmedCode;
+      pendingInitialExchangeRef.current = true;
+      setStatus('AUTHENTICATING');
+      setProfile(null);
+      setAuthError(null);
+      setAuthErrorCode(null);
+
+      try {
+        // Always sign out any previous cached user first so Account A can never bleed into Account B
+        if (client.auth.currentUser) {
+          await signOut(client.auth);
+          setFirebaseUser(null);
+        }
+
+        const response = await fetch('/api/auth/redeem-code', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: trimmedCode }),
+        });
+
+        const data = (await response.json()) as {
+          customToken?: string;
+          uid?: string;
+          error?: string;
+          errorCode?: string;
+          detail?: string;
+        };
+
+        if (!response.ok || !data.customToken) {
+          setAuthErrorCode(data.errorCode || `HTTP_${response.status}`);
+          throw new Error(
+            data.detail
+              ? `${data.error || 'Gagal menukar kode login.'} (${data.detail})`
+              : data.error || 'Gagal menukar kode login ADELLATOTO.',
+          );
+        }
+
+        await ensureFirebasePersistence(client.auth);
+        const credential = await signInWithCustomToken(client.auth, data.customToken);
+        pendingInitialExchangeRef.current = false;
+        inFlightCodeRef.current = null;
+        setFirebaseUser(credential.user);
+        await refreshProfile(credential.user);
+      } catch (err) {
+        pendingInitialExchangeRef.current = false;
+        inFlightCodeRef.current = null;
+        const fbCode =
+          err && typeof err === 'object' && 'code' in err && typeof err.code === 'string'
+            ? err.code
+            : null;
+        if (fbCode) {
+          setAuthErrorCode(fbCode);
+        }
+        setAuthError(
+          err instanceof Error ? err.message : 'Autentikasi lintas domain gagal.',
+        );
+        setProfile(null);
+        setFirebaseUser(null);
+        setStatus('UNAUTHENTICATED');
+      }
+    },
+    [refreshProfile],
+  );
+
   // 1. Handle ?code= query/hash parameter & verified postMessage handoff from adellatoto.web1337.net
   useEffect(() => {
-    const { code, cleanedUrl } = extractExchangeCodeFromLocation();
+    const { code, cleanedUrl } = initialLocationExtract.current;
 
     if (code) {
+      initialLocationExtract.current = { code: null, cleanedUrl: null };
       if (cleanedUrl) {
         window.history.replaceState({}, document.title, cleanedUrl);
       }
@@ -290,7 +439,7 @@ export function useAdellatotoAuth() {
               origin,
             );
           } catch {
-            // ignore
+            // ignore cross-origin postMessage rejection
           }
         }
       }
@@ -308,14 +457,15 @@ export function useAdellatotoAuth() {
     }
 
     const unsubscribe = onAuthStateChanged(client.auth, async (user) => {
+      // Ignore cached user events while a fresh ?code= exchange is actively switching accounts
+      if (pendingInitialExchangeRef.current || inFlightCodeRef.current) {
+        return;
+      }
+
       setFirebaseUser(user);
       if (!user) {
         setProfile(null);
-        setStatus((prev) =>
-          prev === 'AUTHENTICATING' || inFlightCodeRef.current
-            ? 'AUTHENTICATING'
-            : 'UNAUTHENTICATED',
-        );
+        setStatus('UNAUTHENTICATED');
         return;
       }
 
@@ -330,17 +480,94 @@ export function useAdellatotoAuth() {
     const client = getFirebaseClient();
     if (!client || !firebaseUser) return;
 
-    const saldoRef = ref(client.db, `users/${firebaseUser.uid}/saldo`);
+    const uid = firebaseUser.uid;
+    const saldoPath = `users/${uid}/saldo`;
+    const saldoRef = ref(client.db, saldoPath);
+
     const unsubscribe = onValue(
       saldoRef,
       (snapshot) => {
-        const parsed = parseClientSaldo(snapshot.val());
-        if (parsed !== null) {
-          setProfile((prev) => (prev ? { ...prev, saldo: parsed } : prev));
+        if (!snapshot.exists()) {
+          setProfile((prev) => {
+            if (!prev || prev.uid !== uid) return prev;
+            if (prev.saldoSource === 'backend_api' && prev.saldo !== null) {
+              return prev;
+            }
+            return {
+              ...prev,
+              saldo: null,
+              saldoStatus: 'MISSING',
+              saldoError: `Data saldo tidak ditemukan pada ${saldoPath}.`,
+              saldoErrorCode: 'SALDO_PATH_MISSING',
+            };
+          });
+          return;
         }
+
+        const parsed = parseClientSaldo(snapshot.val());
+        if (parsed === null) {
+          setProfile((prev) => {
+            if (!prev || prev.uid !== uid) return prev;
+            return {
+              ...prev,
+              saldo: null,
+              saldoStatus: 'ERROR',
+              saldoError: `Format saldo pada ${saldoPath} tidak dapat dibaca.`,
+              saldoErrorCode: 'INVALID_SALDO_FORMAT',
+            };
+          });
+          return;
+        }
+
+        setProfile((prev) => {
+          if (!prev || prev.uid !== uid) {
+            return {
+              uid,
+              email: firebaseUser.email ?? null,
+              displayName:
+                firebaseUser.displayName ??
+                firebaseUser.email?.split('@')[0] ??
+                'Member ADELLATOTO',
+              saldo: parsed,
+              saldoStatus: 'SYNCED',
+              saldoError: null,
+              saldoErrorCode: null,
+              saldoPath,
+              saldoSource: 'rtdb_listener',
+              freeSpins: 0,
+              freeSpinBet: 0,
+            };
+          }
+          return {
+            ...prev,
+            saldo: parsed,
+            saldoStatus: 'SYNCED',
+            saldoError: null,
+            saldoErrorCode: null,
+            saldoPath,
+            saldoSource: 'rtdb_listener',
+          };
+        });
       },
-      () => {
-        // Fallback to backend /api/user/profile if RTDB client read is restricted
+      (err) => {
+        const code =
+          err && typeof err === 'object' && 'code' in err && typeof err.code === 'string'
+            ? err.code
+            : 'PERMISSION_DENIED';
+        setProfile((prev) => {
+          if (!prev || prev.uid !== uid) return prev;
+          // If backend Admin SDK already returned verified saldo, keep working; otherwise show clear RTDB error
+          if (!backendSaldoFailedRef.current && prev.saldoStatus === 'SYNCED' && prev.saldo !== null) {
+            return prev;
+          }
+          return {
+            ...prev,
+            saldo: null,
+            saldoStatus: 'ERROR',
+            saldoError: `Gagal membaca ${saldoPath} dari Firebase Realtime Database (${code}).`,
+            saldoErrorCode: code,
+          };
+        });
       },
     );
 
@@ -362,6 +589,7 @@ export function useAdellatotoAuth() {
     if (client) {
       await signOut(client.auth);
     }
+    setFirebaseUser(null);
     setProfile(null);
     setAuthError(null);
     setAuthErrorCode(null);
@@ -375,6 +603,9 @@ export function useAdellatotoAuth() {
         return {
           ...prev,
           saldo: nextSaldo,
+          saldoStatus: 'SYNCED',
+          saldoError: null,
+          saldoErrorCode: null,
           freeSpins: nextFreeSpins ?? prev.freeSpins,
           freeSpinBet: nextFreeSpinBet ?? prev.freeSpinBet,
         };

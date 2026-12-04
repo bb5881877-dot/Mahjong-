@@ -4,6 +4,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import {
   createApiApp,
+  parseSaldoStrict,
   parseSaldoValue,
   type AuthServiceAdapter,
   type DatabaseServiceAdapter,
@@ -14,8 +15,8 @@ import {
 
 function createInMemoryFirebaseTestHarness() {
   const usersSaldo = new Map<string, number | string>([
-    ['uid_adella_001', 250_000],
-    ['uid_string_saldo', '175000'],
+    ['uid_adella_001', 100_000],
+    ['uid_string_saldo', '250.000'],
     ['uid_other_999', 9_000_000],
   ]);
   const mahjongStates = new Map<string, MahjongUserState>();
@@ -31,6 +32,10 @@ function createInMemoryFirebaseTestHarness() {
     [
       'idtoken_string_user',
       { uid: 'uid_string_saldo', email: 'player2@adellatoto.web1337.net', name: 'Player Two' },
+    ],
+    [
+      'idtoken_missing_saldo',
+      { uid: 'uid_missing_saldo', email: 'nosaldo@adellatoto.web1337.net', name: 'No Saldo' },
     ],
     [
       'idtoken_other_999',
@@ -76,6 +81,16 @@ function createInMemoryFirebaseTestHarness() {
     },
     async getUserSaldo(uid) {
       return parseSaldoValue(usersSaldo.get(uid));
+    },
+    async getUserSaldoRecord(uid) {
+      if (!usersSaldo.has(uid)) {
+        return { exists: false, saldo: null };
+      }
+      const parsed = parseSaldoStrict(usersSaldo.get(uid));
+      if (parsed === null) {
+        throw new Error(`Format saldo tidak valid pada users/${uid}/saldo`);
+      }
+      return { exists: true, saldo: parsed };
     },
     async getMahjongState(uid) {
       return mahjongStates.get(uid) ?? { freeSpins: 0, freeSpinBet: 0 };
@@ -267,7 +282,7 @@ test('Multi-user SSO isolation: User A and User B each receive their own UID and
     assert.equal(redeemDataB.uid, 'uid_string_saldo');
     assert.equal(redeemDataB.customToken, 'custom_token_for_uid_string_saldo');
 
-    // Verify User A profile & saldo (250,000)
+    // Verify User A profile & saldo (100,000)
     const profA = await fetch(`${srv.baseUrl}/api/user/profile`, {
       headers: {
         Origin: 'https://mahjong2-mauve.vercel.app',
@@ -275,11 +290,18 @@ test('Multi-user SSO isolation: User A and User B each receive their own UID and
       },
     });
     assert.equal(profA.status, 200);
-    const dataA = (await profA.json()) as { uid: string; saldo: number };
+    const dataA = (await profA.json()) as {
+      uid: string;
+      saldo: number | null;
+      saldoExists: boolean;
+      saldoPath: string;
+    };
     assert.equal(dataA.uid, 'uid_adella_001');
-    assert.equal(dataA.saldo, 250_000);
+    assert.equal(dataA.saldoExists, true);
+    assert.equal(dataA.saldoPath, 'users/uid_adella_001/saldo');
+    assert.equal(dataA.saldo, 100_000);
 
-    // Verify User B profile & string-encoded saldo (175,000)
+    // Verify User B profile & formatted string saldo ("250.000" -> 250,000)
     const profB = await fetch(`${srv.baseUrl}/api/user/profile`, {
       headers: {
         Origin: 'https://mahjong2-mauve.vercel.app',
@@ -287,9 +309,77 @@ test('Multi-user SSO isolation: User A and User B each receive their own UID and
       },
     });
     assert.equal(profB.status, 200);
-    const dataB = (await profB.json()) as { uid: string; saldo: number };
+    const dataB = (await profB.json()) as {
+      uid: string;
+      saldo: number | null;
+      saldoExists: boolean;
+      saldoPath: string;
+    };
     assert.equal(dataB.uid, 'uid_string_saldo');
-    assert.equal(dataB.saldo, 175_000);
+    assert.equal(dataB.saldoExists, true);
+    assert.equal(dataB.saldoPath, 'users/uid_string_saldo/saldo');
+    assert.equal(dataB.saldo, 250_000);
+
+    // Spin as User A: only User A's users/uid_adella_001/saldo changes, User B remains 250,000
+    const spinA = await fetch(`${srv.baseUrl}/api/game/spin`, {
+      method: 'POST',
+      headers: {
+        Origin: 'https://mahjong2-mauve.vercel.app',
+        Authorization: 'Bearer idtoken_user_001',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ gameMode: 'mahjong-ways', betAmount: 2000 }),
+    });
+    assert.equal(spinA.status, 200);
+    const spinResA = (await spinA.json()) as {
+      balanceBefore: number;
+      balanceAfter: number;
+      outcome: { totalWin: number };
+    };
+    assert.equal(spinResA.balanceBefore, 100_000);
+    assert.equal(spinResA.balanceAfter, 100_000 - 2000 + spinResA.outcome.totalWin);
+    assert.equal(harness.usersSaldo.get('uid_adella_001'), spinResA.balanceAfter);
+    assert.equal(harness.usersSaldo.get('uid_string_saldo'), '250.000');
+
+    // Spin as User B: only User B's users/uid_string_saldo/saldo changes
+    const spinB = await fetch(`${srv.baseUrl}/api/game/spin`, {
+      method: 'POST',
+      headers: {
+        Origin: 'https://mahjong2-mauve.vercel.app',
+        Authorization: 'Bearer idtoken_string_user',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ gameMode: '1024-cara', betAmount: 4000 }),
+    });
+    assert.equal(spinB.status, 200);
+    const spinResB = (await spinB.json()) as {
+      balanceBefore: number;
+      balanceAfter: number;
+      outcome: { totalWin: number };
+    };
+    assert.equal(spinResB.balanceBefore, 250_000);
+    assert.equal(spinResB.balanceAfter, 250_000 - 4000 + spinResB.outcome.totalWin);
+    assert.equal(harness.usersSaldo.get('uid_string_saldo'), spinResB.balanceAfter);
+    assert.equal(harness.usersSaldo.get('uid_adella_001'), spinResA.balanceAfter);
+
+    // Missing saldo path returns saldoExists: false and saldo: null (never silently 0)
+    const profMissing = await fetch(`${srv.baseUrl}/api/user/profile`, {
+      headers: {
+        Origin: 'https://mahjong2-mauve.vercel.app',
+        Authorization: 'Bearer idtoken_missing_saldo',
+      },
+    });
+    assert.equal(profMissing.status, 200);
+    const missingData = (await profMissing.json()) as {
+      uid: string;
+      saldo: number | null;
+      saldoExists: boolean;
+      saldoPath: string;
+    };
+    assert.equal(missingData.uid, 'uid_missing_saldo');
+    assert.equal(missingData.saldoExists, false);
+    assert.equal(missingData.saldo, null);
+    assert.equal(missingData.saldoPath, 'users/uid_missing_saldo/saldo');
   } finally {
     await srv.close();
   }
@@ -371,10 +461,10 @@ test('Unauthenticated users, disallowed origins, and forged UID/saldo payloads a
       outcome: { totalWin: number };
     };
     assert.equal(harness.usersSaldo.get('uid_other_999'), 9_000_000);
-    assert.equal(spinData.balanceBefore, 250_000);
+    assert.equal(spinData.balanceBefore, 100_000);
     assert.equal(
       spinData.balanceAfter,
-      250_000 - 2000 + spinData.outcome.totalWin,
+      100_000 - 2000 + spinData.outcome.totalWin,
     );
     assert.equal(harness.usersSaldo.get('uid_adella_001'), spinData.balanceAfter);
   } finally {

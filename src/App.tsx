@@ -106,8 +106,37 @@ export default function App() {
   const isAuthenticated = authStatus === 'AUTHENTICATED' && profile !== null;
   const betAmount = ALLOWED_BETS[betIndex] ?? DEFAULT_BET;
 
-  const activeSaldo = isAuthenticated ? profile.saldo : 0;
+  const isSaldoReady =
+    isAuthenticated &&
+    profile.saldoStatus === 'SYNCED' &&
+    profile.saldo !== null;
+  const activeSaldo = isSaldoReady ? profile.saldo : null;
   const activeFreeSpins = isAuthenticated ? profile.freeSpins : 0;
+
+  const saldoDisplayText = !isAuthenticated
+    ? 'Belum Terhubung'
+    : profile.saldoStatus === 'LOADING'
+      ? 'Memuat saldo...'
+      : isSaldoReady && activeSaldo !== null
+        ? formatIDR(activeSaldo)
+        : 'Gagal Baca Saldo';
+
+  const effectiveBannerError =
+    gameNotice ||
+    authError ||
+    (isAuthenticated &&
+    (profile.saldoStatus === 'ERROR' || profile.saldoStatus === 'MISSING')
+      ? profile.saldoError ||
+        `Gagal membaca saldo dari ${profile.saldoPath}.`
+      : null);
+
+  const effectiveBannerCode = gameNotice
+    ? null
+    : authErrorCode ||
+      (isAuthenticated &&
+      (profile.saldoStatus === 'ERROR' || profile.saldoStatus === 'MISSING')
+        ? profile.saldoErrorCode
+        : null);
 
   const autoSpinRef = useRef(autoSpinRemaining);
   autoSpinRef.current = autoSpinRemaining;
@@ -268,6 +297,15 @@ export default function App() {
       return;
     }
 
+    if (activeSaldo === null) {
+      setAutoSpinRemaining(0);
+      setGameNotice(
+        profile.saldoError ||
+          'Saldo ADELLATOTO belum berhasil dimuat dari Firebase Realtime Database. Silakan muat ulang saldo.',
+      );
+      return;
+    }
+
     if (activeFreeSpins <= 0 && activeSaldo < betAmount) {
       setAutoSpinRemaining(0);
       setGameNotice('Saldo Anda tidak mencukupi untuk nominal taruhan ini.');
@@ -346,6 +384,7 @@ export default function App() {
     getIdToken,
     isAuthenticated,
     playOutcomeAnimation,
+    profile,
     updateLocalSaldoFromServer,
   ]);
 
@@ -470,7 +509,7 @@ export default function App() {
                     {profile.displayName}
                   </div>
                   <div className="font-mono text-xs sm:text-sm font-bold text-[#FFE49E] tabular-nums">
-                    {formatIDR(profile.saldo)}
+                    {saldoDisplayText}
                   </div>
                 </div>
                 <button
@@ -501,8 +540,7 @@ export default function App() {
       {/* SSO / DIAGNOSTIC STATUS BANNER (NON-BLOCKING SO GAME ALWAYS RENDERS) */}
       {(authStatus === 'AUTHENTICATING' ||
         authStatus === 'INITIALIZING' ||
-        authError ||
-        gameNotice ||
+        Boolean(effectiveBannerError) ||
         !isAuthenticated) && (
         <div className="w-full max-w-7xl mx-auto px-2.5 sm:px-6 pt-2 sm:pt-3 shrink-0">
           {authStatus === 'AUTHENTICATING' || authStatus === 'INITIALIZING' ? (
@@ -522,13 +560,12 @@ export default function App() {
                 <AlertCircle className="w-4 h-4 text-[#F6D365] shrink-0 mt-0.5" />
                 <div className="min-w-0">
                   <div>
-                    {gameNotice ||
-                      authError ||
+                    {effectiveBannerError ||
                       'Sesi ADELLATOTO belum terhubung. Buka game melalui tombol Mahjong di beranda ADELLATOTO.'}
                   </div>
-                  {authErrorCode && !gameNotice && (
+                  {effectiveBannerCode && (
                     <div className="text-[11px] font-mono text-[#D6C7A9] mt-0.5">
-                      Kode diagnosa: {authErrorCode}
+                      Kode diagnosa: {effectiveBannerCode}
                     </div>
                   )}
                 </div>
@@ -540,7 +577,7 @@ export default function App() {
                   onClick={() => void refreshProfile()}
                   className="min-h-[34px] px-3 py-1 rounded-lg bg-[#0B2B1C] border border-[#E5B84B]/50 text-[#FFE49E] font-bold text-xs whitespace-nowrap"
                 >
-                  Sinkron Ulang
+                  Muat Ulang Saldo
                 </button>
               ) : (
                 <a
@@ -718,7 +755,7 @@ export default function App() {
               <div className="px-3 py-2 rounded-xl bg-[#071F13] border border-white/10">
                 <div className="text-[11px] text-[#A7B8AD]">Saldo ADELLATOTO</div>
                 <div className="font-mono text-base font-bold text-[#FFE49E] tabular-nums mt-0.5">
-                  {isAuthenticated ? formatIDR(activeSaldo) : 'Belum Terhubung'}
+                  {saldoDisplayText}
                 </div>
               </div>
 
@@ -863,7 +900,7 @@ export default function App() {
                 {isAuthenticated ? `Saldo (${maskUid(profile.uid)})` : 'Saldo ADELLATOTO'}
               </div>
               <div className="text-xs sm:text-sm font-bold text-[#FFE49E] truncate">
-                {isAuthenticated ? formatIDR(activeSaldo) : 'Belum Terhubung'}
+                {saldoDisplayText}
               </div>
             </div>
 
@@ -1020,17 +1057,23 @@ export default function App() {
                       <span>Saldo</span>
                     </span>
                     <span className="font-mono text-base font-bold text-[#FFE49E] tabular-nums">
-                      {formatIDR(profile.saldo)}
+                      {saldoDisplayText}
                     </span>
                   </div>
                 </div>
-                <p className="text-[11px] text-[#A7B8AD] leading-relaxed">
-                  Tersinkronisasi langsung dengan{' '}
-                  <span className="font-mono text-[#D6C7A9]">
-                    users/{'{uid}'}/saldo
-                  </span>{' '}
-                  dan divalidasi oleh server pada setiap putaran.
-                </p>
+                {profile.saldoError ? (
+                  <p className="text-[11px] text-[#FCA5A5] leading-relaxed">
+                    {profile.saldoError}
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-[#A7B8AD] leading-relaxed">
+                    Tersinkronisasi langsung dengan{' '}
+                    <span className="font-mono text-[#D6C7A9]">
+                      {profile.saldoPath}
+                    </span>{' '}
+                    ({profile.saldoSource === 'rtdb_listener' ? 'RTDB Live' : 'Backend Validated'}).
+                  </p>
+                )}
               </div>
             ) : (
               <div className="space-y-3">
