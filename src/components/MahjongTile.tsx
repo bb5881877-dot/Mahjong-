@@ -17,12 +17,12 @@ function TileArtwork({ symbol }: { symbol: TileCell['symbol'] }) {
       return (
         <div className="flex flex-col items-center justify-center leading-none select-none">
           <span
-            className="text-2xl sm:text-3xl md:text-[34px] font-bold text-[#0F6E3E] drop-shadow-[0_1px_0_rgba(255,255,255,0.65)]"
+            className="text-xl sm:text-3xl md:text-[34px] font-bold text-[#0F6E3E] drop-shadow-[0_1px_0_rgba(255,255,255,0.65)]"
             style={{ fontFamily: 'serif' }}
           >
             發
           </span>
-          <span className="mt-0.5 text-[9px] sm:text-[10px] font-bold tracking-wider text-[#145437]">
+          <span className="mt-0.5 text-[8px] sm:text-[10px] font-bold tracking-wider text-[#145437]">
             FA
           </span>
         </div>
@@ -32,12 +32,12 @@ function TileArtwork({ symbol }: { symbol: TileCell['symbol'] }) {
       return (
         <div className="flex flex-col items-center justify-center leading-none select-none">
           <span
-            className="text-2xl sm:text-3xl md:text-[34px] font-bold text-[#B91C1C] drop-shadow-[0_1px_0_rgba(255,255,255,0.65)]"
+            className="text-xl sm:text-3xl md:text-[34px] font-bold text-[#B91C1C] drop-shadow-[0_1px_0_rgba(255,255,255,0.65)]"
             style={{ fontFamily: 'serif' }}
           >
             中
           </span>
-          <span className="mt-0.5 text-[9px] sm:text-[10px] font-bold tracking-wider text-[#991B1B]">
+          <span className="mt-0.5 text-[8px] sm:text-[10px] font-bold tracking-wider text-[#991B1B]">
             ZHONG
           </span>
         </div>
@@ -167,12 +167,12 @@ function TileArtwork({ symbol }: { symbol: TileCell['symbol'] }) {
     case 'scatter':
       return (
         <div className="flex flex-col items-center justify-center leading-none select-none">
-          <div className="w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-gradient-to-br from-[#DC2626] via-[#991B1B] to-[#450A0A] border-2 border-[#FFE49E] flex items-center justify-center shadow-md">
-            <span className="text-xl sm:text-2xl font-bold text-[#FFE49E]" style={{ fontFamily: 'serif' }}>
+          <div className="w-7 h-7 sm:w-11 sm:h-11 rounded-full bg-gradient-to-br from-[#DC2626] via-[#991B1B] to-[#450A0A] border-2 border-[#FFE49E] flex items-center justify-center shadow-md">
+            <span className="text-base sm:text-2xl font-bold text-[#FFE49E]" style={{ fontFamily: 'serif' }}>
               胡
             </span>
           </div>
-          <span className="mt-0.5 text-[8px] sm:text-[9px] font-extrabold tracking-wider text-[#991B1B]">
+          <span className="mt-0.5 text-[7px] sm:text-[9px] font-extrabold tracking-wider text-[#991B1B]">
             SCATTER
           </span>
         </div>

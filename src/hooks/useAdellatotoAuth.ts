@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   onAuthStateChanged,
   signInWithCustomToken,
@@ -8,6 +8,7 @@ import {
 import { onValue, ref } from 'firebase/database';
 import {
   ADELLATOTO_MAIN_URL,
+  ensureFirebasePersistence,
   getFirebaseClient,
   isFirebaseClientConfigured,
 } from '../lib/firebase';
@@ -28,6 +29,68 @@ export type AuthStatus =
   | 'AUTHENTICATED'
   | 'CONFIG_MISSING';
 
+function parseClientSaldo(val: unknown): number | null {
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    return Math.max(0, Math.floor(val));
+  }
+  if (typeof val === 'string' && val.trim() !== '') {
+    const num = Number(val.trim());
+    if (Number.isFinite(num)) {
+      return Math.max(0, Math.floor(num));
+    }
+  }
+  return null;
+}
+
+function extractExchangeCodeFromLocation(): {
+  code: string | null;
+  cleanedUrl: string | null;
+} {
+  const url = new URL(window.location.href);
+  const searchCode =
+    url.searchParams.get('code') ||
+    url.searchParams.get('sso_code') ||
+    url.searchParams.get('exchange_code');
+
+  if (searchCode) {
+    url.searchParams.delete('code');
+    url.searchParams.delete('sso_code');
+    url.searchParams.delete('exchange_code');
+    return {
+      code: searchCode.trim(),
+      cleanedUrl: `${url.pathname}${url.search}${url.hash}`,
+    };
+  }
+
+  if (url.hash && url.hash.includes('code=')) {
+    const hashParams = new URLSearchParams(url.hash.replace(/^#/, ''));
+    const hashCode = hashParams.get('code');
+    if (hashCode) {
+      hashParams.delete('code');
+      const nextHash = hashParams.toString();
+      return {
+        code: hashCode.trim(),
+        cleanedUrl: `${url.pathname}${url.search}${nextHash ? `#${nextHash}` : ''}`,
+      };
+    }
+  }
+
+  return { code: null, cleanedUrl: null };
+}
+
+function getAllowedParentOrigins(): Set<string> {
+  const origins = new Set<string>([
+    'https://adellatoto.web1337.net',
+    'https://www.adellatoto.web1337.net',
+  ]);
+  try {
+    origins.add(new URL(ADELLATOTO_MAIN_URL).origin);
+  } catch {
+    // ignore invalid custom URL
+  }
+  return origins;
+}
+
 export function useAdellatotoAuth() {
   const [status, setStatus] = useState<AuthStatus>(
     isFirebaseClientConfigured() ? 'INITIALIZING' : 'CONFIG_MISSING',
@@ -35,40 +98,73 @@ export function useAdellatotoAuth() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<AdellatotoUserProfile | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authErrorCode, setAuthErrorCode] = useState<string | null>(null);
+  const inFlightCodeRef = useRef<string | null>(null);
 
   const redeemOneTimeCode = useCallback(async (rawCode: string) => {
+    const trimmedCode = rawCode.trim();
+    if (!trimmedCode || inFlightCodeRef.current === trimmedCode) {
+      return;
+    }
+
     const client = getFirebaseClient();
     if (!client) {
-      setAuthError('Konfigurasi Firebase Client (VITE_FIREBASE_API_KEY) belum diisi.');
+      setAuthErrorCode('VITE_FIREBASE_API_KEY_MISSING');
+      setAuthError(
+        'Konfigurasi Firebase Client (VITE_FIREBASE_API_KEY) belum diisi di environment.',
+      );
       setStatus('CONFIG_MISSING');
       return;
     }
 
+    inFlightCodeRef.current = trimmedCode;
     setStatus('AUTHENTICATING');
     setAuthError(null);
+    setAuthErrorCode(null);
 
     try {
       const response = await fetch('/api/auth/redeem-code', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: rawCode }),
+        body: JSON.stringify({ code: trimmedCode }),
       });
 
       const data = (await response.json()) as {
         customToken?: string;
+        uid?: string;
         error?: string;
+        errorCode?: string;
+        detail?: string;
       };
 
       if (!response.ok || !data.customToken) {
-        throw new Error(data.error || 'Gagal menukar kode login ADELLATOTO.');
+        setAuthErrorCode(data.errorCode || `HTTP_${response.status}`);
+        throw new Error(
+          data.detail
+            ? `${data.error || 'Gagal menukar kode login.'} (${data.detail})`
+            : data.error || 'Gagal menukar kode login ADELLATOTO.',
+        );
       }
 
+      // Guarantee browserLocalPersistence is ready BEFORE signInWithCustomToken
+      await ensureFirebasePersistence(client.auth);
       await signInWithCustomToken(client.auth, data.customToken);
     } catch (err) {
+      const fbCode =
+        err && typeof err === 'object' && 'code' in err && typeof err.code === 'string'
+          ? err.code
+          : null;
+      if (fbCode) {
+        setAuthErrorCode(fbCode);
+      }
       setAuthError(
         err instanceof Error ? err.message : 'Autentikasi lintas domain gagal.',
       );
-      setStatus('UNAUTHENTICATED');
+      setStatus((prev) =>
+        client.auth.currentUser ? 'AUTHENTICATED' : prev === 'CONFIG_MISSING' ? 'CONFIG_MISSING' : 'UNAUTHENTICATED',
+      );
+    } finally {
+      inFlightCodeRef.current = null;
     }
   }, []);
 
@@ -77,6 +173,24 @@ export function useAdellatotoAuth() {
     const user = userOverride ?? client?.auth.currentUser;
     if (!user) return;
 
+    // Immediately reflect authenticated Firebase user even while saldo syncs
+    setProfile((prev) =>
+      prev && prev.uid === user.uid
+        ? prev
+        : {
+            uid: user.uid,
+            email: user.email ?? null,
+            displayName:
+              user.displayName ??
+              user.email?.split('@')[0] ??
+              'Member ADELLATOTO',
+            saldo: 0,
+            freeSpins: 0,
+            freeSpinBet: 0,
+          },
+    );
+    setStatus('AUTHENTICATED');
+
     try {
       const idToken = await user.getIdToken();
       const res = await fetch('/api/user/profile', {
@@ -84,10 +198,20 @@ export function useAdellatotoAuth() {
           Authorization: `Bearer ${idToken}`,
         },
       });
-      const data = (await res.json()) as AdellatotoUserProfile & { error?: string };
+      const data = (await res.json()) as AdellatotoUserProfile & {
+        error?: string;
+        errorCode?: string;
+        detail?: string;
+      };
       if (!res.ok) {
-        throw new Error(data.error || 'Gagal memuat saldo pengguna.');
+        setAuthErrorCode(data.errorCode || `HTTP_${res.status}`);
+        throw new Error(
+          data.detail
+            ? `${data.error || 'Gagal memuat saldo pengguna.'} (${data.detail})`
+            : data.error || 'Gagal memuat saldo pengguna.',
+        );
       }
+
       setProfile({
         uid: data.uid,
         email: data.email,
@@ -98,30 +222,33 @@ export function useAdellatotoAuth() {
       });
       setStatus('AUTHENTICATED');
       setAuthError(null);
+      setAuthErrorCode(null);
     } catch (err) {
+      // Keep user authenticated with their verified Firebase UID; surface sync diagnostic
+      setStatus('AUTHENTICATED');
       setAuthError(
-        err instanceof Error ? err.message : 'Gagal menyinkronkan profil ADELLATOTO.',
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyinkronkan saldo ADELLATOTO.',
       );
     }
   }, []);
 
-  // 1. Handle ?code= query parameter & verified postMessage handoff from adellatoto.web1337.net
+  // 1. Handle ?code= query/hash parameter & verified postMessage handoff from adellatoto.web1337.net
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const code = params.get('code');
+    const { code, cleanedUrl } = extractExchangeCodeFromLocation();
 
     if (code) {
-      // Strip one-time code from URL immediately to prevent leakage
-      params.delete('code');
-      const cleanedSearch = params.toString();
-      const newUrl = `${window.location.pathname}${cleanedSearch ? `?${cleanedSearch}` : ''}${window.location.hash}`;
-      window.history.replaceState({}, document.title, newUrl);
+      if (cleanedUrl) {
+        window.history.replaceState({}, document.title, cleanedUrl);
+      }
       void redeemOneTimeCode(code);
     }
 
+    const allowedOrigins = getAllowedParentOrigins();
+
     const handleMessage = (event: MessageEvent) => {
-      const allowedMainOrigin = new URL(ADELLATOTO_MAIN_URL).origin;
-      if (event.origin !== allowedMainOrigin) return;
+      if (!allowedOrigins.has(event.origin)) return;
       const payload = event.data as { type?: unknown; code?: unknown } | null;
       if (
         payload &&
@@ -133,6 +260,29 @@ export function useAdellatotoAuth() {
     };
 
     window.addEventListener('message', handleMessage);
+
+    // If opened inside iframe or via window.open from ADELLATOTO without ?code=, request SSO handoff
+    if (!code) {
+      const targetWindow =
+        window.opener && window.opener !== window
+          ? window.opener
+          : window.parent !== window
+            ? window.parent
+            : null;
+      if (targetWindow) {
+        for (const origin of allowedOrigins) {
+          try {
+            targetWindow.postMessage(
+              { type: 'ADELLATOTO_REQUEST_AUTH_CODE' },
+              origin,
+            );
+          } catch {
+            // ignore cross-origin postMessage restrictions
+          }
+        }
+      }
+    }
+
     return () => window.removeEventListener('message', handleMessage);
   }, [redeemOneTimeCode]);
 
@@ -148,7 +298,11 @@ export function useAdellatotoAuth() {
       setFirebaseUser(user);
       if (!user) {
         setProfile(null);
-        setStatus((prev) => (prev === 'AUTHENTICATING' ? prev : 'UNAUTHENTICATED'));
+        setStatus((prev) =>
+          prev === 'AUTHENTICATING' || inFlightCodeRef.current
+            ? 'AUTHENTICATING'
+            : 'UNAUTHENTICATED',
+        );
         return;
       }
 
@@ -167,15 +321,13 @@ export function useAdellatotoAuth() {
     const unsubscribe = onValue(
       saldoRef,
       (snapshot) => {
-        const val = snapshot.val();
-        if (typeof val === 'number' && Number.isFinite(val)) {
-          setProfile((prev) =>
-            prev ? { ...prev, saldo: Math.max(0, Math.floor(val)) } : prev,
-          );
+        const parsed = parseClientSaldo(snapshot.val());
+        if (parsed !== null) {
+          setProfile((prev) => (prev ? { ...prev, saldo: parsed } : prev));
         }
       },
       () => {
-        // Ignore RTDB read listener error if rules restrict direct read; API still syncs saldo
+        // Fallback smoothly to backend /api/user/profile polling if RTDB client rules restrict direct read
       },
     );
 
@@ -183,11 +335,33 @@ export function useAdellatotoAuth() {
   }, [firebaseUser]);
 
   const getIdToken = useCallback(async (): Promise<string | null> => {
-    if (!firebaseUser) return null;
-    return firebaseUser.getIdToken();
+    const user = firebaseUser ?? getFirebaseClient()?.auth.currentUser;
+    if (!user) return null;
+    return user.getIdToken();
   }, [firebaseUser]);
 
   const redirectToAdellatotoLogin = useCallback(() => {
+    // If opened from ADELLATOTO opener/parent tab, attempt seamless postMessage handshake first
+    const allowedOrigins = getAllowedParentOrigins();
+    const targetWindow =
+      window.opener && window.opener !== window
+        ? window.opener
+        : window.parent !== window
+          ? window.parent
+          : null;
+    if (targetWindow) {
+      for (const origin of allowedOrigins) {
+        try {
+          targetWindow.postMessage(
+            { type: 'ADELLATOTO_REQUEST_AUTH_CODE' },
+            origin,
+          );
+        } catch {
+          // ignore
+        }
+      }
+    }
+
     const returnUrl = `${window.location.origin}${window.location.pathname}`;
     const target = new URL(ADELLATOTO_MAIN_URL);
     target.searchParams.set('game_redirect', returnUrl);
@@ -199,6 +373,8 @@ export function useAdellatotoAuth() {
     if (!client) return;
     await signOut(client.auth);
     setProfile(null);
+    setAuthError(null);
+    setAuthErrorCode(null);
     setStatus('UNAUTHENTICATED');
   }, []);
 
@@ -222,6 +398,7 @@ export function useAdellatotoAuth() {
     firebaseUser,
     profile,
     authError,
+    authErrorCode,
     getIdToken,
     refreshProfile,
     redirectToAdellatotoLogin,

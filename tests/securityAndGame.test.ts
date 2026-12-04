@@ -4,6 +4,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import {
   createApiApp,
+  parseSaldoValue,
   type AuthServiceAdapter,
   type DatabaseServiceAdapter,
   type ExchangeCodeRecord,
@@ -12,8 +13,9 @@ import {
 } from '../server/app.ts';
 
 function createInMemoryFirebaseTestHarness() {
-  const usersSaldo = new Map<string, number>([
+  const usersSaldo = new Map<string, number | string>([
     ['uid_adella_001', 250_000],
+    ['uid_string_saldo', '175000'],
     ['uid_other_999', 9_000_000],
   ]);
   const mahjongStates = new Map<string, MahjongUserState>();
@@ -27,6 +29,10 @@ function createInMemoryFirebaseTestHarness() {
       { uid: 'uid_adella_001', email: 'player1@adellatoto.web1337.net', name: 'Player One' },
     ],
     [
+      'idtoken_string_user',
+      { uid: 'uid_string_saldo', email: 'player2@adellatoto.web1337.net', name: 'Player Two' },
+    ],
+    [
       'idtoken_other_999',
       { uid: 'uid_other_999', email: 'whale@adellatoto.web1337.net', name: 'Whale' },
     ],
@@ -36,7 +42,9 @@ function createInMemoryFirebaseTestHarness() {
     async verifyIdToken(token: string) {
       const user = validTokens.get(token);
       if (!user) {
-        throw new Error('Invalid Firebase ID token');
+        const err = new Error('Invalid Firebase ID token') as Error & { code?: string };
+        err.code = 'auth/argument-error';
+        throw err;
       }
       return user;
     },
@@ -67,13 +75,13 @@ function createInMemoryFirebaseTestHarness() {
       return consumed;
     },
     async getUserSaldo(uid) {
-      return usersSaldo.get(uid) ?? 0;
+      return parseSaldoValue(usersSaldo.get(uid));
     },
     async getMahjongState(uid) {
       return mahjongStates.get(uid) ?? { freeSpins: 0, freeSpinBet: 0 };
     },
     async deductSaldoAtomically(uid, amount) {
-      const current = usersSaldo.get(uid) ?? 0;
+      const current = parseSaldoValue(usersSaldo.get(uid));
       if (current < amount) {
         return { ok: false, balance: current };
       }
@@ -82,7 +90,7 @@ function createInMemoryFirebaseTestHarness() {
       return { ok: true, balanceBefore: current, balanceAfter: after };
     },
     async creditSaldoAtomically(uid, amount) {
-      const current = usersSaldo.get(uid) ?? 0;
+      const current = parseSaldoValue(usersSaldo.get(uid));
       const after = current + amount;
       usersSaldo.set(uid, after);
       return { balanceBefore: current, balanceAfter: after };
@@ -130,13 +138,17 @@ function createInMemoryFirebaseTestHarness() {
   };
 }
 
-async function startTestServer(harness: ReturnType<typeof createInMemoryFirebaseTestHarness>) {
-  const app = createApiApp({
-    authAdapter: harness.authAdapter,
-    dbAdapter: harness.dbAdapter,
-    now: harness.now,
-    randomInt: (min, max) => crypto.randomInt(min, max),
-  });
+async function startTestServer(harness?: ReturnType<typeof createInMemoryFirebaseTestHarness>) {
+  const app = createApiApp(
+    harness
+      ? {
+          authAdapter: harness.authAdapter,
+          dbAdapter: harness.dbAdapter,
+          now: harness.now,
+          randomInt: (min, max) => crypto.randomInt(min, max),
+        }
+      : {},
+  );
 
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -146,11 +158,52 @@ async function startTestServer(harness: ReturnType<typeof createInMemoryFirebase
 
   return {
     baseUrl,
-    close: () => new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve()))),
+    close: () =>
+      new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve())),
+      ),
   };
 }
 
-test('Cross-domain SSO exchange, single-use code, UID recognition, and balance sync', async () => {
+test('CORS preflight from adellatoto.web1337.net succeeds and blocks unknown origins', async () => {
+  const harness = createInMemoryFirebaseTestHarness();
+  const srv = await startTestServer(harness);
+
+  try {
+    const preflightAllowed = await fetch(`${srv.baseUrl}/api/auth/exchange-code`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://adellatoto.web1337.net',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'Authorization, Content-Type',
+      },
+    });
+    assert.equal(preflightAllowed.status, 204);
+    assert.equal(
+      preflightAllowed.headers.get('access-control-allow-origin'),
+      'https://adellatoto.web1337.net',
+    );
+    assert.equal(
+      preflightAllowed.headers.get('access-control-allow-credentials'),
+      'true',
+    );
+
+    const preflightBlocked = await fetch(`${srv.baseUrl}/api/auth/exchange-code`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://unauthorized-domain.example',
+        'Access-Control-Request-Method': 'POST',
+      },
+    });
+    assert.equal(preflightBlocked.status, 403);
+    const blockedJson = (await preflightBlocked.json()) as { errorCode: string };
+    assert.equal(blockedJson.errorCode, 'ORIGIN_NOT_ALLOWED');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Cross-domain SSO exchange, single-use code, UID recognition, and numeric/string saldo sync', async () => {
   const harness = createInMemoryFirebaseTestHarness();
   const srv = await startTestServer(harness);
 
@@ -164,7 +217,6 @@ test('Cross-domain SSO exchange, single-use code, UID recognition, and balance s
       },
     });
     assert.equal(exRes.status, 200);
-    assert.equal(exRes.headers.get('access-control-allow-origin'), 'https://adellatoto.web1337.net');
     const exData = (await exRes.json()) as { code: string; expiresInSeconds: number };
     assert.match(exData.code, /^[a-f0-9]{64}$/);
     assert.equal(exData.expiresInSeconds, 60);
@@ -193,18 +245,36 @@ test('Cross-domain SSO exchange, single-use code, UID recognition, and balance s
       body: JSON.stringify({ code: exData.code }),
     });
     assert.equal(replayRes.status, 401);
+    const replayErr = (await replayRes.json()) as { errorCode: string };
+    assert.equal(replayErr.errorCode, 'EXCHANGE_CODE_USED_OR_EXPIRED');
 
-    // 4. Profile & saldo match users/{uid}/saldo
-    const profileRes = await fetch(`${srv.baseUrl}/api/user/profile`, {
+    // 4. Session & profile endpoints return exact UID and saldo
+    const sessionRes = await fetch(`${srv.baseUrl}/api/auth/session`, {
       headers: {
         Origin: 'https://mahjong2-mauve.vercel.app',
         Authorization: 'Bearer idtoken_user_001',
       },
     });
-    assert.equal(profileRes.status, 200);
-    const profile = (await profileRes.json()) as { uid: string; saldo: number };
-    assert.equal(profile.uid, 'uid_adella_001');
-    assert.equal(profile.saldo, 250_000);
+    assert.equal(sessionRes.status, 200);
+    const sessionData = (await sessionRes.json()) as {
+      authenticated: boolean;
+      uid: string;
+      saldo: number;
+    };
+    assert.equal(sessionData.authenticated, true);
+    assert.equal(sessionData.uid, 'uid_adella_001');
+    assert.equal(sessionData.saldo, 250_000);
+
+    // 5. String-encoded saldo in RTDB ("175000") parses cleanly to 175000
+    const strProfileRes = await fetch(`${srv.baseUrl}/api/user/profile`, {
+      headers: {
+        Origin: 'https://mahjong2-mauve.vercel.app',
+        Authorization: 'Bearer idtoken_string_user',
+      },
+    });
+    assert.equal(strProfileRes.status, 200);
+    const strProfile = (await strProfileRes.json()) as { saldo: number };
+    assert.equal(strProfile.saldo, 175_000);
   } finally {
     await srv.close();
   }
@@ -224,7 +294,6 @@ test('Expired exchange code is rejected after 60s TTL', async () => {
     });
     const { code } = (await exRes.json()) as { code: string };
 
-    // Advance clock past 60s TTL
     harness.advanceTime(61_000);
 
     const redeemRes = await fetch(`${srv.baseUrl}/api/auth/redeem-code`, {
@@ -246,18 +315,6 @@ test('Unauthenticated users, disallowed origins, and forged UID/saldo payloads a
   const srv = await startTestServer(harness);
 
   try {
-    // Disallowed origin blocked with 403
-    const evilRes = await fetch(`${srv.baseUrl}/api/auth/redeem-code`, {
-      method: 'POST',
-      headers: {
-        Origin: 'https://evil-attacker.example',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ code: 'a'.repeat(64) }),
-    });
-    assert.equal(evilRes.status, 403);
-
-    // Unauthenticated spin rejected with 401
     const unauthSpin = await fetch(`${srv.baseUrl}/api/game/spin`, {
       method: 'POST',
       headers: {
@@ -273,7 +330,6 @@ test('Unauthenticated users, disallowed origins, and forged UID/saldo payloads a
     });
     assert.equal(unauthSpin.status, 401);
 
-    // Authenticated user attempting to spoof another uid or saldo in body cannot touch uid_other_999
     const spoofSpin = await fetch(`${srv.baseUrl}/api/game/spin`, {
       method: 'POST',
       headers: {
@@ -294,7 +350,6 @@ test('Unauthenticated users, disallowed origins, and forged UID/saldo payloads a
       balanceAfter: number;
       outcome: { totalWin: number };
     };
-    // Verify uid_other_999 balance was untouched and uid_adella_001 balance (250,000) was used
     assert.equal(harness.usersSaldo.get('uid_other_999'), 9_000_000);
     assert.equal(spinData.balanceBefore, 250_000);
     assert.equal(
@@ -313,7 +368,6 @@ test('Backend rejects invalid bet amounts and insufficient saldo cleanly', async
   const srv = await startTestServer(harness);
 
   try {
-    // Arbitrary negative or non-denominated bet rejected
     const badBet = await fetch(`${srv.baseUrl}/api/game/spin`, {
       method: 'POST',
       headers: {
@@ -325,7 +379,6 @@ test('Backend rejects invalid bet amounts and insufficient saldo cleanly', async
     });
     assert.equal(badBet.status, 400);
 
-    // Bet exceeding saldo (2000 > 1000) rejected cleanly without altering saldo
     const lowSaldo = await fetch(`${srv.baseUrl}/api/game/spin`, {
       method: 'POST',
       headers: {

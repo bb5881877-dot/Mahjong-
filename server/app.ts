@@ -30,24 +30,34 @@ export interface DatabaseServiceAdapter {
   ): Promise<void>;
   consumeExchangeCode(codeHash: string): Promise<ExchangeCodeRecord | null>;
   getUserSaldo(uid: string): Promise<number>;
+  getUserDisplayMeta?(uid: string): Promise<{ displayName?: string; email?: string }>;
   getMahjongState(uid: string): Promise<MahjongUserState>;
   deductSaldoAtomically(
     uid: string,
     amount: number,
-  ): Promise<{ ok: true; balanceBefore: number; balanceAfter: number } | { ok: false; balance: number }>;
+  ): Promise<
+    | { ok: true; balanceBefore: number; balanceAfter: number }
+    | { ok: false; balance: number }
+  >;
   creditSaldoAtomically(
     uid: string,
     amount: number,
   ): Promise<{ balanceBefore: number; balanceAfter: number }>;
   consumeFreeSpinAtomically(
     uid: string,
-  ): Promise<{ ok: true; remainingFreeSpins: number; freeSpinBet: number } | { ok: false }>;
+  ): Promise<
+    { ok: true; remainingFreeSpins: number; freeSpinBet: number } | { ok: false }
+  >;
   addFreeSpinsAtomically(
     uid: string,
     addCount: number,
     betAmount: number,
   ): Promise<MahjongUserState>;
-  recordSpinTransaction(uid: string, spinId: string, entry: SpinLedgerEntry): Promise<void>;
+  recordSpinTransaction(
+    uid: string,
+    spinId: string,
+    entry: SpinLedgerEntry,
+  ): Promise<void>;
   getSpinHistory(uid: string, limit?: number): Promise<SpinLedgerEntry[]>;
 }
 
@@ -90,6 +100,7 @@ export interface AppDependencies {
 
 const DEFAULT_ALLOWED_ORIGINS = [
   'https://adellatoto.web1337.net',
+  'https://www.adellatoto.web1337.net',
   'https://mahjong2-mauve.vercel.app',
 ];
 
@@ -107,6 +118,19 @@ function normalizeOrigin(raw: string): string | null {
   }
 }
 
+export function parseSaldoValue(val: unknown): number {
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    return Math.max(0, Math.floor(val));
+  }
+  if (typeof val === 'string' && val.trim() !== '') {
+    const parsed = Number(val.trim());
+    if (Number.isFinite(parsed)) {
+      return Math.max(0, Math.floor(parsed));
+    }
+  }
+  return 0;
+}
+
 export function buildAllowedOrigins(extra?: string[]): Set<string> {
   const origins = new Set<string>(DEFAULT_ALLOWED_ORIGINS);
 
@@ -116,8 +140,17 @@ export function buildAllowedOrigins(extra?: string[]): Set<string> {
     if (normalized) origins.add(normalized);
   }
 
-  if (process.env.APP_URL) {
-    const normalized = normalizeOrigin(process.env.APP_URL.trim());
+  const optionalUrls = [
+    process.env.APP_URL,
+    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : undefined,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+      : undefined,
+  ];
+
+  for (const rawUrl of optionalUrls) {
+    if (!rawUrl) continue;
+    const normalized = normalizeOrigin(rawUrl.trim());
     if (normalized) origins.add(normalized);
   }
 
@@ -194,11 +227,24 @@ function createFirebaseAdapters(): {
 
     async getUserSaldo(uid) {
       const snap = await ctx.db.ref(`users/${uid}/saldo`).once('value');
-      const val = snap.val();
-      if (typeof val === 'number' && Number.isFinite(val)) {
-        return Math.max(0, Math.floor(val));
-      }
-      return 0;
+      return parseSaldoValue(snap.val());
+    },
+
+    async getUserDisplayMeta(uid) {
+      const snap = await ctx.db.ref(`users/${uid}`).once('value');
+      const data = snap.val() as Record<string, unknown> | null;
+      if (!data || typeof data !== 'object') return {};
+      const candidateName =
+        (typeof data.username === 'string' && data.username.trim()) ||
+        (typeof data.nama === 'string' && data.nama.trim()) ||
+        (typeof data.name === 'string' && data.name.trim()) ||
+        (typeof data.displayName === 'string' && data.displayName.trim()) ||
+        undefined;
+      const candidateEmail =
+        typeof data.email === 'string' && data.email.trim()
+          ? data.email.trim()
+          : undefined;
+      return { displayName: candidateName, email: candidateEmail };
     },
 
     async getMahjongState(uid) {
@@ -222,10 +268,7 @@ function createFirebaseAdapters(): {
       let balanceAfter = 0;
 
       const tx = await ref.transaction((current: unknown) => {
-        const numeric =
-          typeof current === 'number' && Number.isFinite(current)
-            ? Math.floor(current)
-            : 0;
+        const numeric = parseSaldoValue(current);
         balanceBefore = numeric;
         if (numeric < amount) {
           return; // abort transaction
@@ -247,10 +290,7 @@ function createFirebaseAdapters(): {
       let balanceAfter = 0;
 
       const tx = await ref.transaction((current: unknown) => {
-        const numeric =
-          typeof current === 'number' && Number.isFinite(current)
-            ? Math.floor(current)
-            : 0;
+        const numeric = parseSaldoValue(current);
         balanceBefore = numeric;
         balanceAfter = numeric + amount;
         return balanceAfter;
@@ -381,9 +421,12 @@ export function createApiApp(deps: AppDependencies = {}) {
           'Content-Type, Authorization, X-Requested-With',
         );
         res.setHeader('Access-Control-Allow-Credentials', 'true');
+        res.setHeader('Access-Control-Max-Age', '600');
       } else if (req.method !== 'GET' || req.path !== '/health') {
         res.status(403).json({
+          errorCode: 'ORIGIN_NOT_ALLOWED',
           error: 'Origin tidak diizinkan mengakses API ADELLATOTO Mahjong.',
+          blockedOrigin: normalized || originHeader,
         });
         return;
       }
@@ -403,7 +446,10 @@ export function createApiApp(deps: AppDependencies = {}) {
           refOrigin !== null &&
           (allowedOrigins.has(refOrigin) || isSameRequestHost(refOrigin, req));
         if (!refAllowed) {
-          res.status(403).json({ error: 'Referer tidak diizinkan.' });
+          res.status(403).json({
+            errorCode: 'REFERER_NOT_ALLOWED',
+            error: 'Referer tidak diizinkan.',
+          });
           return;
         }
       }
@@ -425,6 +471,7 @@ export function createApiApp(deps: AppDependencies = {}) {
     if (!adapters) {
       const status = getFirebaseAdminStatus();
       res.status(503).json({
+        errorCode: 'FIREBASE_ADMIN_NOT_CONFIGURED',
         error: 'Layanan autentikasi backend belum dikonfigurasi.',
         detail: status.reason,
       });
@@ -434,6 +481,7 @@ export function createApiApp(deps: AppDependencies = {}) {
     const authHeader = req.get('authorization') || '';
     if (!authHeader.startsWith('Bearer ')) {
       res.status(401).json({
+        errorCode: 'MISSING_BEARER_TOKEN',
         error: 'Autentikasi diperlukan. Silakan login melalui ADELLATOTO.',
       });
       return null;
@@ -441,15 +489,23 @@ export function createApiApp(deps: AppDependencies = {}) {
 
     const idToken = authHeader.slice('Bearer '.length).trim();
     if (!idToken) {
-      res.status(401).json({ error: 'Token sesi tidak ditemukan.' });
+      res.status(401).json({
+        errorCode: 'EMPTY_BEARER_TOKEN',
+        error: 'Token sesi tidak ditemukan.',
+      });
       return null;
     }
 
     try {
       const user = await adapters.authAdapter.verifyIdToken(idToken);
       return { user, ...adapters };
-    } catch {
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err && typeof err.code === 'string'
+          ? err.code
+          : 'INVALID_ID_TOKEN';
       res.status(401).json({
+        errorCode: code,
         error: 'Sesi Firebase tidak valid atau telah kedaluwarsa.',
       });
       return null;
@@ -463,6 +519,7 @@ export function createApiApp(deps: AppDependencies = {}) {
     res.json({
       status: 'ok',
       firebaseAdminConfigured: hasCustomAdapters || adminStatus.configured,
+      firebaseAdminReason: hasCustomAdapters ? null : adminStatus.reason,
       projectId: adminStatus.projectId,
       databaseURL: adminStatus.databaseURL,
       allowedOrigins: Array.from(allowedOrigins),
@@ -498,7 +555,10 @@ export function createApiApp(deps: AppDependencies = {}) {
         expiresInSeconds: Math.floor(EXCHANGE_CODE_TTL_MS / 1000),
       });
     } catch {
-      res.status(500).json({ error: 'Gagal membuat kode pertukaran sesi.' });
+      res.status(500).json({
+        errorCode: 'EXCHANGE_CODE_STORAGE_FAILED',
+        error: 'Gagal menyimpan kode pertukaran sesi ke Realtime Database.',
+      });
     }
   });
 
@@ -511,6 +571,7 @@ export function createApiApp(deps: AppDependencies = {}) {
     if (!adapters) {
       const status = getFirebaseAdminStatus();
       res.status(503).json({
+        errorCode: 'FIREBASE_ADMIN_NOT_CONFIGURED',
         error: 'Layanan autentikasi backend belum dikonfigurasi.',
         detail: status.reason,
       });
@@ -519,7 +580,10 @@ export function createApiApp(deps: AppDependencies = {}) {
 
     const code = (req.body as { code?: unknown } | undefined)?.code;
     if (typeof code !== 'string' || !/^[a-f0-9]{64}$/i.test(code.trim())) {
-      res.status(400).json({ error: 'Format kode pertukaran tidak valid.' });
+      res.status(400).json({
+        errorCode: 'INVALID_EXCHANGE_CODE_FORMAT',
+        error: 'Format kode pertukaran tidak valid.',
+      });
       return;
     }
 
@@ -528,6 +592,7 @@ export function createApiApp(deps: AppDependencies = {}) {
       const record = await adapters.dbAdapter.consumeExchangeCode(codeHash);
       if (!record || nowFn() > record.expiresAt) {
         res.status(401).json({
+          errorCode: 'EXCHANGE_CODE_USED_OR_EXPIRED',
           error: 'Kode login sudah digunakan atau telah kedaluwarsa.',
         });
         return;
@@ -542,36 +607,65 @@ export function createApiApp(deps: AppDependencies = {}) {
         uid: record.uid,
       });
     } catch {
-      res.status(500).json({ error: 'Gagal memproses kode login ADELLATOTO.' });
+      res.status(500).json({
+        errorCode: 'CUSTOM_TOKEN_MINT_FAILED',
+        error: 'Gagal membuat Firebase Custom Token untuk akun ADELLATOTO.',
+      });
     }
   });
 
   /**
-   * 3. Fetch authenticated user profile & live saldo from users/{uid}/saldo
+   * 3. Shared profile handler: fetches authenticated user info & live saldo from users/{uid}/saldo
    */
-  app.get('/api/user/profile', async (req: Request, res: Response) => {
+  async function handleGetProfile(req: Request, res: Response) {
     const authCtx = await authenticateRequest(req, res);
     if (!authCtx) return;
 
     try {
-      const [userRecord, saldo, mahjongState] = await Promise.all([
-        authCtx.authAdapter.getUser(authCtx.user.uid),
+      const [userRecordResult, saldo, mahjongState, dbMeta] = await Promise.all([
+        authCtx.authAdapter
+          .getUser(authCtx.user.uid)
+          .catch(() => ({
+            uid: authCtx.user.uid,
+            email: authCtx.user.email,
+            displayName: authCtx.user.name,
+          })),
         authCtx.dbAdapter.getUserSaldo(authCtx.user.uid),
         authCtx.dbAdapter.getMahjongState(authCtx.user.uid),
+        authCtx.dbAdapter.getUserDisplayMeta
+          ? authCtx.dbAdapter
+              .getUserDisplayMeta(authCtx.user.uid)
+              .catch(() => ({} as { displayName?: string; email?: string }))
+          : Promise.resolve({} as { displayName?: string; email?: string }),
       ]);
 
+      const resolvedEmail = userRecordResult.email ?? dbMeta.email ?? authCtx.user.email ?? null;
+      const resolvedName =
+        userRecordResult.displayName ??
+        dbMeta.displayName ??
+        authCtx.user.name ??
+        resolvedEmail?.split('@')[0] ??
+        'Member ADELLATOTO';
+
       res.json({
-        uid: userRecord.uid,
-        email: userRecord.email ?? null,
-        displayName: userRecord.displayName ?? userRecord.email?.split('@')[0] ?? 'Member ADELLATOTO',
+        authenticated: true,
+        uid: authCtx.user.uid,
+        email: resolvedEmail,
+        displayName: resolvedName,
         saldo,
         freeSpins: mahjongState.freeSpins,
         freeSpinBet: mahjongState.freeSpinBet,
       });
     } catch {
-      res.status(500).json({ error: 'Gagal mengambil data akun dan saldo dari Firebase.' });
+      res.status(500).json({
+        errorCode: 'PROFILE_FETCH_FAILED',
+        error: 'Gagal mengambil data akun dan saldo dari Firebase Realtime Database.',
+      });
     }
-  });
+  }
+
+  app.get('/api/user/profile', handleGetProfile);
+  app.get('/api/auth/session', handleGetProfile);
 
   /**
    * 4. Fetch spin transaction history for authenticated UID only
@@ -584,7 +678,10 @@ export function createApiApp(deps: AppDependencies = {}) {
       const history = await authCtx.dbAdapter.getSpinHistory(authCtx.user.uid, 20);
       res.json({ history });
     } catch {
-      res.status(500).json({ error: 'Gagal mengambil riwayat permainan.' });
+      res.status(500).json({
+        errorCode: 'HISTORY_FETCH_FAILED',
+        error: 'Gagal mengambil riwayat permainan.',
+      });
     }
   });
 
@@ -627,7 +724,6 @@ export function createApiApp(deps: AppDependencies = {}) {
     const uid = authCtx.user.uid;
 
     try {
-      // Check & consume Free Spin first if available
       const freeSpinTx = await authCtx.dbAdapter.consumeFreeSpinAtomically(uid);
       let isFreeSpin = false;
       let effectiveBet = requestedBet;
@@ -652,7 +748,6 @@ export function createApiApp(deps: AppDependencies = {}) {
         balanceAfterBet = deduct.balanceAfter;
       }
 
-      // Compute authoritative server-side spin outcome using CSPRNG
       const outcome: SpinOutcome = resolveSpinOutcome({
         gameMode,
         betAmount: effectiveBet,

@@ -30,6 +30,18 @@ export function isFirebaseClientConfigured(): boolean {
 let cachedApp: FirebaseApp | null = null;
 let cachedAuth: Auth | null = null;
 let cachedDb: Database | null = null;
+let persistencePromise: Promise<void> | null = null;
+
+export function ensureFirebasePersistence(auth: Auth): Promise<void> {
+  if (!persistencePromise) {
+    persistencePromise = setPersistence(auth, browserLocalPersistence).catch(
+      () => {
+        // Fallback gracefully if third-party storage is restricted in embedded iframe
+      },
+    );
+  }
+  return persistencePromise;
+}
 
 export function getFirebaseClient(): {
   app: FirebaseApp;
@@ -44,9 +56,7 @@ export function getFirebaseClient(): {
     cachedApp =
       getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
     cachedAuth = getAuth(cachedApp);
-    setPersistence(cachedAuth, browserLocalPersistence).catch(() => {
-      // Fallback gracefully if storage restricted in iframe
-    });
+    void ensureFirebasePersistence(cachedAuth);
     cachedDb = getDatabase(cachedApp);
   }
 
