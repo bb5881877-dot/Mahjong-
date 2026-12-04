@@ -1,86 +1,84 @@
 # Panduan Deployment & Integrasi ADELLATOTO Mahjong
 
-Dokumen ini menjelaskan cara mengaktifkan integrasi login lintas domain antara website utama **ADELLATOTO** (`https://adellatoto.web1337.net`) dan game Mahjong (`https://mahjong2-mauve.vercel.app`) pada Firebase project `sos-pro-cd66d`.
+Dokumen ini menjelaskan cara kerja integrasi login lintas domain antara website utama **ADELLATOTO** (`https://adellatoto.web1337.net`) dan game **Mahjong** (`https://mahjong2-mauve.vercel.app`) pada Firebase Project ID `sos-pro-cd66d`.
 
 ## 1. Environment Variables Wajib
 
-### Server-Side (Vercel / Cloud Run / VPS — tanpa prefix `VITE_`)
-| Variabel | Keterangan | Contoh / Default |
-|---|---|---|
-| `FIREBASE_PROJECT_ID` | ID proyek Firebase ADELLATOTO | `sos-pro-cd66d` |
-| `FIREBASE_DATABASE_URL` | URL Realtime Database ADELLATOTO | `https://sos-pro-cd66d-default-rtdb.firebaseio.com` |
-| `FIREBASE_SERVICE_ACCOUNT_JSON` | JSON Service Account Firebase Admin (1 baris) **atau** gunakan 2 variabel di bawah | *(dari Firebase Console -> Service Accounts)* |
-| `FIREBASE_CLIENT_EMAIL` | `client_email` dari Service Account (opsional jika JSON sudah diisi) | `firebase-adminsdk-...@sos-pro-cd66d.iam.gserviceaccount.com` |
-| `FIREBASE_PRIVATE_KEY` | `private_key` dari Service Account (opsional jika JSON sudah diisi) | `"-----BEGIN PRIVATE KEY-----\n..."` |
-| `ALLOWED_ORIGINS` | Origin yang diizinkan (dipisah koma) | `https://adellatoto.web1337.net,https://mahjong2-mauve.vercel.app` |
-| `APP_URL` | URL deployment aktif | `https://mahjong2-mauve.vercel.app` |
+Nama variabel di kode cocok persis dengan daftar berikut:
 
-### Client-Side (Konfigurasi Publik Web Firebase)
-| Variabel | Keterangan | Default |
-|---|---|---|
-| `VITE_FIREBASE_API_KEY` | Web API Key proyek `sos-pro-cd66d` | *(wajib diisi)* |
-| `VITE_FIREBASE_AUTH_DOMAIN` | Domain auth Firebase | `sos-pro-cd66d.firebaseapp.com` |
-| `VITE_FIREBASE_DATABASE_URL` | URL Realtime Database | `https://sos-pro-cd66d-default-rtdb.firebaseio.com` |
-| `VITE_FIREBASE_PROJECT_ID` | Project ID Firebase | `sos-pro-cd66d` |
-| `VITE_FIREBASE_APP_ID` | Web App ID dari Firebase Console | *(wajib diisi)* |
-| `VITE_ADELLATOTO_LOGIN_URL` | URL website utama ADELLATOTO | `https://adellatoto.web1337.net` |
+### Server-Side (tanpa prefix `VITE_`)
+- `FIREBASE_PROJECT_ID` (`sos-pro-cd66d`)
+- `FIREBASE_DATABASE_URL` (`https://sos-pro-cd66d-default-rtdb.firebaseio.com`)
+- `FIREBASE_SERVICE_ACCOUNT_JSON` *(mendukung JSON mentah, JSON ber-quote, atau Base64)* **atau**
+- `FIREBASE_CLIENT_EMAIL` + `FIREBASE_PRIVATE_KEY`
+- `ALLOWED_ORIGINS` (`https://adellatoto.web1337.net,https://mahjong2-mauve.vercel.app`)
 
-## 2. Mengapa Login Lintas Domain Memerlukan Pemasangan Bridge di `adellatoto.web1337.net`
+### Client-Side (Firebase Web Config)
+- `VITE_FIREBASE_API_KEY`
+- `VITE_FIREBASE_AUTH_DOMAIN` (`sos-pro-cd66d.firebaseapp.com`)
+- `VITE_FIREBASE_DATABASE_URL` (`https://sos-pro-cd66d-default-rtdb.firebaseio.com`)
+- `VITE_FIREBASE_PROJECT_ID` (`sos-pro-cd66d`)
+- `VITE_FIREBASE_APP_ID`
+- `VITE_ADELLATOTO_LOGIN_URL` (`https://adellatoto.web1337.net`)
 
-Karena browser memisahkan penyimpanan IndexedDB Firebase Auth per domain (`adellatoto.web1337.net` vs `mahjong2-mauve.vercel.app`), tombol **Mahjong** di beranda ADELLATOTO harus memicu pertukaran token ke backend game terlebih dahulu.
+## 2. Pemasangan Tombol Mahjong di `beranda.html` (`https://adellatoto.web1337.net`)
 
-### Cara Pemasangan Cepat di `https://adellatoto.web1337.net`
+Karena file `beranda.html` berada di server website utama `https://adellatoto.web1337.net` (di luar repository game ini), pasang script bridge berikut pada `beranda.html`:
 
-1. Muat script bridge resmi langsung dari game Mahjong di halaman ADELLATOTO:
 ```html
 <script src="https://mahjong2-mauve.vercel.app/adellatoto-mahjong-sso.js"></script>
 ```
-2. Tandai tombol atau tautan Mahjong dengan atribut `data-adellatoto-mahjong` (atau arahkan `href="https://mahjong2-mauve.vercel.app"`):
+
+Lalu pasang atribut `data-adellatoto-mahjong` pada tombol Mahjong di `beranda.html`:
+
 ```html
-<a href="https://mahjong2-mauve.vercel.app" data-adellatoto-mahjong>
+<button
+  type="button"
+  data-adellatoto-mahjong
+  onclick="window.AdellatotoMahjongSSO.launchMahjong()"
+>
   Main Mahjong
-</a>
-```
-Atau panggil secara manual dari handler tombol:
-```js
-await window.AdellatotoMahjongSSO.launchMahjong({
-  auth: firebaseAuthInstance, // opsional jika memakai firebase.auth() compat
-});
+</button>
 ```
 
-Alur yang berjalan otomatis:
-1. `adellatoto.web1337.net` mengambil `idToken = await currentUser.getIdToken(true)` dan mengirim ke `POST https://mahjong2-mauve.vercel.app/api/auth/exchange-code`.
-2. Backend memverifikasi ID token memakai Firebase Admin SDK dan menerbitkan kode acak sekali pakai (berlaku 60 detik).
-3. Browser diarahkan ke `https://mahjong2-mauve.vercel.app/?code=<kode>`.
-4. Game langsung menukarkan `code` ke `POST /api/auth/redeem-code` untuk menerima Firebase Custom Token dan memanggil `signInWithCustomToken`.
-5. Session disimpan di `browserLocalPersistence` sehingga refresh halaman tetap mempertahankan akun, lalu saldo dibaca dari `users/{uid}/saldo`.
+Atau jika menggunakan handler kustom pada `beranda.html`:
 
-## 3. Pengaturan Vercel & Firebase Console
-
-1. **Vercel (`https://mahjong2-mauve.vercel.app`)**: Rute `/api/*` otomatis ditangani oleh `/api/[...route].ts` sesuai `/vercel.json`.
-2. **Firebase Console -> Authentication -> Settings -> Authorized domains**: Pastikan `adellatoto.web1337.net` dan `mahjong2-mauve.vercel.app` terdaftar.
-3. **Firebase Realtime Database Rules**:
-```json
-{
-  "rules": {
-    "users": {
-      "$uid": {
-        "saldo": {
-          ".read": "auth != null && auth.uid === $uid",
-          ".write": false
-        }
-      }
-    },
-    "_game_auth_codes": {
-      ".read": false,
-      ".write": false
-    },
-    "game_transactions": {
-      "$uid": {
-        ".read": "auth != null && auth.uid === $uid",
-        ".write": false
-      }
+```html
+<script>
+  async function bukaGameMahjong() {
+    const user = firebase.auth().currentUser;
+    if (!user) {
+      window.location.href = '/login.html';
+      return;
     }
+
+    const idToken = await user.getIdToken(true);
+    const res = await fetch('https://mahjong2-mauve.vercel.app/api/auth/exchange-code', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + idToken,
+        'Content-Type': 'application/json',
+      },
+    });
+    const data = await res.json();
+    if (!res.ok || !data.code) {
+      alert(data.error || 'Gagal memulai sesi Mahjong');
+      return;
+    }
+    window.location.href = 'https://mahjong2-mauve.vercel.app/?code=' + encodeURIComponent(data.code);
   }
-}
+</script>
 ```
+
+## 3. Firebase Realtime Database Rules (`/database.rules.json`)
+
+Deploy atau salin aturan dari `/database.rules.json` ke Firebase Realtime Database `sos-pro-cd66d` agar pengguna hanya bisa membaca `users/{uid}/saldo` miliknya sendiri sementara seluruh penulisan saldo dan kode pertukaran dilakukan secara eksklusif oleh backend Admin SDK.
+
+## 4. Endpoint Backend
+
+- `GET /api/health` — Status inisialisasi Firebase Admin SDK dan daftar `allowedOrigins`.
+- `POST /api/auth/exchange-code` — Memverifikasi Firebase ID Token pengguna dari ADELLATOTO dan menerbitkan kode pertukaran sekali pakai (berlaku 60 detik).
+- `POST /api/auth/redeem-code` — Menukarkan kode sekali pakai menjadi Firebase Custom Token dengan UID yang sama.
+- `GET /api/auth/session` & `GET /api/user/profile` — Memverifikasi ID Token dan membaca profil + `users/{uid}/saldo`.
+- `GET /api/user/history` — Riwayat transaksi putaran milik UID terautentikasi.
+- `POST /api/game/spin` — Validasi taruhan, kalkulasi putaran server-side, dan transaksi atomik pada `users/{uid}/saldo`.

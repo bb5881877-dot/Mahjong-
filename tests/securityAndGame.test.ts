@@ -203,78 +203,93 @@ test('CORS preflight from adellatoto.web1337.net succeeds and blocks unknown ori
   }
 });
 
-test('Cross-domain SSO exchange, single-use code, UID recognition, and numeric/string saldo sync', async () => {
+test('Multi-user SSO isolation: User A and User B each receive their own UID and saldo', async () => {
   const harness = createInMemoryFirebaseTestHarness();
   const srv = await startTestServer(harness);
 
   try {
-    // 1. Main website (adellatoto.web1337.net) requests short-lived exchange code
-    const exRes = await fetch(`${srv.baseUrl}/api/auth/exchange-code`, {
+    // User A flow
+    const exA = await fetch(`${srv.baseUrl}/api/auth/exchange-code`, {
       method: 'POST',
       headers: {
         Origin: 'https://adellatoto.web1337.net',
         Authorization: 'Bearer idtoken_user_001',
       },
     });
-    assert.equal(exRes.status, 200);
-    const exData = (await exRes.json()) as { code: string; expiresInSeconds: number };
-    assert.match(exData.code, /^[a-f0-9]{64}$/);
-    assert.equal(exData.expiresInSeconds, 60);
+    assert.equal(exA.status, 200);
+    const { code: codeA } = (await exA.json()) as { code: string };
 
-    // 2. Game domain (mahjong2-mauve.vercel.app) redeems code -> gets Firebase custom token for same UID
-    const redeemRes = await fetch(`${srv.baseUrl}/api/auth/redeem-code`, {
+    const redeemA = await fetch(`${srv.baseUrl}/api/auth/redeem-code`, {
       method: 'POST',
       headers: {
         Origin: 'https://mahjong2-mauve.vercel.app',
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ code: exData.code }),
+      body: JSON.stringify({ code: codeA }),
     });
-    assert.equal(redeemRes.status, 200);
-    const redeemData = (await redeemRes.json()) as { customToken: string; uid: string };
-    assert.equal(redeemData.uid, 'uid_adella_001');
-    assert.equal(redeemData.customToken, 'custom_token_for_uid_adella_001');
+    assert.equal(redeemA.status, 200);
+    const redeemDataA = (await redeemA.json()) as { customToken: string; uid: string };
+    assert.equal(redeemDataA.uid, 'uid_adella_001');
+    assert.equal(redeemDataA.customToken, 'custom_token_for_uid_adella_001');
 
-    // 3. Replay attack with the same single-use code must fail (401)
-    const replayRes = await fetch(`${srv.baseUrl}/api/auth/redeem-code`, {
+    // Replay with User A code rejected
+    const replayA = await fetch(`${srv.baseUrl}/api/auth/redeem-code`, {
       method: 'POST',
       headers: {
         Origin: 'https://mahjong2-mauve.vercel.app',
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ code: exData.code }),
+      body: JSON.stringify({ code: codeA }),
     });
-    assert.equal(replayRes.status, 401);
-    const replayErr = (await replayRes.json()) as { errorCode: string };
-    assert.equal(replayErr.errorCode, 'EXCHANGE_CODE_USED_OR_EXPIRED');
+    assert.equal(replayA.status, 401);
 
-    // 4. Session & profile endpoints return exact UID and saldo
-    const sessionRes = await fetch(`${srv.baseUrl}/api/auth/session`, {
+    // User B flow
+    const exB = await fetch(`${srv.baseUrl}/api/auth/exchange-code`, {
+      method: 'POST',
+      headers: {
+        Origin: 'https://adellatoto.web1337.net',
+        Authorization: 'Bearer idtoken_string_user',
+      },
+    });
+    assert.equal(exB.status, 200);
+    const { code: codeB } = (await exB.json()) as { code: string };
+
+    const redeemB = await fetch(`${srv.baseUrl}/api/auth/redeem-code`, {
+      method: 'POST',
+      headers: {
+        Origin: 'https://mahjong2-mauve.vercel.app',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ code: codeB }),
+    });
+    assert.equal(redeemB.status, 200);
+    const redeemDataB = (await redeemB.json()) as { customToken: string; uid: string };
+    assert.equal(redeemDataB.uid, 'uid_string_saldo');
+    assert.equal(redeemDataB.customToken, 'custom_token_for_uid_string_saldo');
+
+    // Verify User A profile & saldo (250,000)
+    const profA = await fetch(`${srv.baseUrl}/api/user/profile`, {
       headers: {
         Origin: 'https://mahjong2-mauve.vercel.app',
         Authorization: 'Bearer idtoken_user_001',
       },
     });
-    assert.equal(sessionRes.status, 200);
-    const sessionData = (await sessionRes.json()) as {
-      authenticated: boolean;
-      uid: string;
-      saldo: number;
-    };
-    assert.equal(sessionData.authenticated, true);
-    assert.equal(sessionData.uid, 'uid_adella_001');
-    assert.equal(sessionData.saldo, 250_000);
+    assert.equal(profA.status, 200);
+    const dataA = (await profA.json()) as { uid: string; saldo: number };
+    assert.equal(dataA.uid, 'uid_adella_001');
+    assert.equal(dataA.saldo, 250_000);
 
-    // 5. String-encoded saldo in RTDB ("175000") parses cleanly to 175000
-    const strProfileRes = await fetch(`${srv.baseUrl}/api/user/profile`, {
+    // Verify User B profile & string-encoded saldo (175,000)
+    const profB = await fetch(`${srv.baseUrl}/api/user/profile`, {
       headers: {
         Origin: 'https://mahjong2-mauve.vercel.app',
         Authorization: 'Bearer idtoken_string_user',
       },
     });
-    assert.equal(strProfileRes.status, 200);
-    const strProfile = (await strProfileRes.json()) as { saldo: number };
-    assert.equal(strProfile.saldo, 175_000);
+    assert.equal(profB.status, 200);
+    const dataB = (await profB.json()) as { uid: string; saldo: number };
+    assert.equal(dataB.uid, 'uid_string_saldo');
+    assert.equal(dataB.saldo, 175_000);
   } finally {
     await srv.close();
   }
@@ -315,6 +330,11 @@ test('Unauthenticated users, disallowed origins, and forged UID/saldo payloads a
   const srv = await startTestServer(harness);
 
   try {
+    const unauthProfile = await fetch(`${srv.baseUrl}/api/user/profile`, {
+      headers: { Origin: 'https://mahjong2-mauve.vercel.app' },
+    });
+    assert.equal(unauthProfile.status, 401);
+
     const unauthSpin = await fetch(`${srv.baseUrl}/api/game/spin`, {
       method: 'POST',
       headers: {

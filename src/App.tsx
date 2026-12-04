@@ -7,7 +7,6 @@ import {
   Zap,
   RotateCw,
   Info,
-  LogIn,
   LogOut,
   History,
   ShieldCheck,
@@ -15,6 +14,7 @@ import {
   Wallet,
   X,
   AlertCircle,
+  ExternalLink,
 } from 'lucide-react';
 import {
   ALLOWED_BETS,
@@ -30,6 +30,7 @@ import {
   type WinTier,
 } from './shared/mahjongEngine';
 import { useAdellatotoAuth } from './hooks/useAdellatotoAuth';
+import { ADELLATOTO_MAIN_URL } from './lib/firebase';
 import { soundEngine } from './lib/soundEffects';
 import { MahjongTile } from './components/MahjongTile';
 import { PaytableModal } from './components/PaytableModal';
@@ -39,8 +40,11 @@ import {
   type SpinHistoryItem,
 } from './components/HistoryPanel';
 
-const TABLE_BG_URL = '/src/assets/images/mahjong_table_felt_1796384290583.jpg';
-const CREST_IMG_URL = '/src/assets/images/adellatoto_mahjong_emblem_1796384291108.jpg';
+import tableBgImg from './assets/images/mahjong_table_felt_1796384290583.jpg';
+import crestImg from './assets/images/adellatoto_mahjong_emblem_1796384291108.jpg';
+
+const TABLE_BG_URL = tableBgImg;
+const CREST_IMG_URL = crestImg;
 
 function sleep(ms: number) {
   return new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -59,9 +63,9 @@ export default function App() {
     authErrorCode,
     getIdToken,
     refreshProfile,
-    redirectToAdellatotoLogin,
-    logoutSession,
+    logoutToAdellatoto,
     updateLocalSaldoFromServer,
+    adellatotoReturnUrl,
   } = useAdellatotoAuth();
 
   const [gameMode, setGameMode] = useState<GameMode>('mahjong-ways');
@@ -258,13 +262,9 @@ export default function App() {
 
     if (!isAuthenticated) {
       setAutoSpinRemaining(0);
-      if (authStatus === 'UNAUTHENTICATED' && !authError) {
-        redirectToAdellatotoLogin();
-      } else {
-        setGameNotice(
-          'Akun ADELLATOTO belum terhubung. Silakan login melalui website ADELLATOTO terlebih dahulu.',
-        );
-      }
+      setGameNotice(
+        'Sesi akun ADELLATOTO belum terhubung. Silakan buka game melalui beranda ADELLATOTO setelah login.',
+      );
       return;
     }
 
@@ -281,7 +281,7 @@ export default function App() {
     try {
       const idToken = await getIdToken();
       if (!idToken) {
-        throw new Error('Sesi Firebase tidak aktif. Silakan masuk kembali melalui ADELLATOTO.');
+        throw new Error('Sesi Firebase tidak aktif.');
       }
 
       const res = await fetch('/api/game/spin', {
@@ -340,15 +340,12 @@ export default function App() {
   }, [
     activeFreeSpins,
     activeSaldo,
-    authError,
-    authStatus,
     betAmount,
     fetchHistory,
     gameMode,
     getIdToken,
     isAuthenticated,
     playOutcomeAnimation,
-    redirectToAdellatotoLogin,
     updateLocalSaldoFromServer,
   ]);
 
@@ -367,7 +364,9 @@ export default function App() {
   const toggleAutoSpin = () => {
     soundEngine.playTileClick();
     if (!isAuthenticated) {
-      redirectToAdellatotoLogin();
+      setGameNotice(
+        'Sesi akun ADELLATOTO belum terhubung. Silakan buka game melalui beranda ADELLATOTO setelah login.',
+      );
       return;
     }
     if (autoSpinRemaining > 0) {
@@ -452,14 +451,22 @@ export default function App() {
             >
               Nilai Ubin
             </button>
+            <a
+              href={ADELLATOTO_MAIN_URL}
+              target="_top"
+              rel="noopener"
+              className="py-1 border-b-2 border-transparent hover:text-[#FFE49E] transition-colors whitespace-nowrap shrink-0"
+            >
+              Beranda
+            </a>
           </nav>
 
-          {/* Zone 3: Account / Redirect Action */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Zone 3: Account / Live Saldo Status (No Login Form or Button) */}
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             {isAuthenticated ? (
-              <div className="flex items-center gap-2 sm:gap-3">
+              <>
                 <div className="text-right leading-tight">
-                  <div className="text-[10px] sm:text-[11px] text-[#D6C7A9] truncate max-w-[96px] sm:max-w-[180px]">
+                  <div className="text-[10px] sm:text-[11px] text-[#D6C7A9] truncate max-w-[100px] sm:max-w-[180px]">
                     {profile.displayName}
                   </div>
                   <div className="font-mono text-xs sm:text-sm font-bold text-[#FFE49E] tabular-nums">
@@ -468,47 +475,48 @@ export default function App() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => void logoutSession()}
-                  aria-label="Keluar sesi ADELLATOTO"
+                  onClick={() => void logoutToAdellatoto()}
+                  aria-label="Kembali ke beranda ADELLATOTO"
+                  title="Kembali ke beranda ADELLATOTO"
                   className="min-h-[38px] min-w-[38px] sm:min-h-[40px] sm:min-w-[40px] rounded-lg bg-[#2A1810] border border-[#C9972C]/40 text-[#D6C7A9] hover:text-[#FFE49E] hover:border-[#E5B84B] transition-colors flex items-center justify-center"
                 >
                   <LogOut className="w-4 h-4" />
                 </button>
-              </div>
+              </>
             ) : (
-              <button
-                type="button"
-                onClick={redirectToAdellatotoLogin}
-                className="min-h-[38px] sm:min-h-[42px] px-2.5 sm:px-4 py-1.5 rounded-lg bg-gradient-to-b from-[#F6D365] to-[#C9972C] text-[#1C0F0A] text-[11px] sm:text-sm font-bold tracking-wide shadow-md hover:brightness-105 active:scale-[0.98] transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              <a
+                href={adellatotoReturnUrl}
+                target="_top"
+                rel="noopener"
+                className="min-h-[38px] px-3 py-1.5 rounded-lg bg-[#2A1810] border border-[#C9972C]/45 text-[#FFE49E] text-[11px] sm:text-xs font-semibold hover:border-[#E5B84B] transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
-                <LogIn className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-                <span>LOGIN ADELLATOTO</span>
-              </button>
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                <span>ADELLATOTO</span>
+              </a>
             )}
           </div>
         </div>
       </header>
 
-      {/* AUTHENTICATION DIAGNOSTIC / REDIRECT BANNER (NO LOGIN FORM INSIDE GAME) */}
+      {/* SSO / DIAGNOSTIC STATUS BANNER (NON-BLOCKING SO GAME ALWAYS RENDERS) */}
       {(authStatus === 'AUTHENTICATING' ||
         authStatus === 'INITIALIZING' ||
-        authStatus === 'UNAUTHENTICATED' ||
-        authStatus === 'CONFIG_MISSING' ||
         authError ||
-        gameNotice) && (
+        gameNotice ||
+        !isAuthenticated) && (
         <div className="w-full max-w-7xl mx-auto px-2.5 sm:px-6 pt-2 sm:pt-3 shrink-0">
           {authStatus === 'AUTHENTICATING' || authStatus === 'INITIALIZING' ? (
             <div
               role="status"
-              className="px-3.5 py-2.5 rounded-xl bg-[#0B2B1C] border border-[#E5B84B]/50 flex items-center gap-2.5 text-xs sm:text-sm text-[#FFE49E]"
+              className="px-3.5 py-2 rounded-xl bg-[#0B2B1C] border border-[#E5B84B]/45 flex items-center gap-2.5 text-xs sm:text-sm text-[#FFE49E]"
             >
               <RotateCw className="w-4 h-4 animate-spin text-[#F6D365] shrink-0" />
-              <span>Memverifikasi sesi akun ADELLATOTO Anda secara otomatis...</span>
+              <span>Memeriksa sesi ADELLATOTO Anda...</span>
             </div>
           ) : (
             <div
               role="status"
-              className="px-3.5 py-2.5 rounded-xl bg-[#2A1810] border border-[#E5B84B]/50 flex flex-wrap items-center justify-between gap-2.5 text-xs sm:text-sm text-[#FFE49E]"
+              className="px-3.5 py-2 rounded-xl bg-[#2A1810] border border-[#E5B84B]/45 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm text-[#FFE49E]"
             >
               <div className="flex items-start gap-2 min-w-0">
                 <AlertCircle className="w-4 h-4 text-[#F6D365] shrink-0 mt-0.5" />
@@ -516,7 +524,7 @@ export default function App() {
                   <div>
                     {gameNotice ||
                       authError ||
-                      'Anda belum login di website ADELLATOTO. Masuk melalui ADELLATOTO untuk bermain dengan saldo akun Anda.'}
+                      'Sesi ADELLATOTO belum terhubung. Buka game melalui tombol Mahjong di beranda ADELLATOTO.'}
                   </div>
                   {authErrorCode && !gameNotice && (
                     <div className="text-[11px] font-mono text-[#D6C7A9] mt-0.5">
@@ -526,31 +534,31 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
-                {isAuthenticated ? (
-                  <button
-                    type="button"
-                    onClick={() => void refreshProfile()}
-                    className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#0B2B1C] border border-[#E5B84B]/50 text-[#FFE49E] font-bold text-xs whitespace-nowrap"
-                  >
-                    Sinkron Ulang
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={redirectToAdellatotoLogin}
-                    className="min-h-[36px] px-3 py-1.5 rounded-lg bg-[#E5B84B] text-[#1C0F0A] font-bold text-xs whitespace-nowrap"
-                  >
-                    Ke Login ADELLATOTO
-                  </button>
-                )}
-              </div>
+              {isAuthenticated ? (
+                <button
+                  type="button"
+                  onClick={() => void refreshProfile()}
+                  className="min-h-[34px] px-3 py-1 rounded-lg bg-[#0B2B1C] border border-[#E5B84B]/50 text-[#FFE49E] font-bold text-xs whitespace-nowrap"
+                >
+                  Sinkron Ulang
+                </button>
+              ) : (
+                <a
+                  href={adellatotoReturnUrl}
+                  target="_top"
+                  rel="noopener"
+                  className="min-h-[34px] px-3 py-1 rounded-lg bg-[#E5B84B] text-[#1C0F0A] font-bold text-xs whitespace-nowrap inline-flex items-center gap-1"
+                >
+                  <span>Ke Beranda ADELLATOTO</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
             </div>
           )}
         </div>
       )}
 
-      {/* MAIN GAME STAGE (MOBILE-FIRST FULL VIEWPORT + LANDSCAPE + DESKTOP 2-COL) */}
+      {/* MAIN GAME STAGE (ALWAYS VISIBLE — MOBILE-FIRST + LANDSCAPE + DESKTOP) */}
       <main className="mahjong-shell-main flex-1 w-full max-w-7xl mx-auto px-2.5 sm:px-6 py-2 sm:py-5 flex flex-col justify-between gap-2 lg:grid lg:grid-cols-[1fr_330px] lg:gap-6 lg:items-start">
         {/* GAME BOARD COLUMN */}
         <section className="flex-1 flex flex-col justify-between lg:justify-start gap-2 sm:gap-3.5 min-w-0 w-full">
@@ -847,9 +855,8 @@ export default function App() {
           </div>
         </section>
 
-        {/* MOBILE & TABLET THUMB-ZONE CONTROL DOCK (ALSO SIDE-BY-SIDE IN LANDSCAPE) */}
+        {/* MOBILE & TABLET THUMB-ZONE CONTROL DOCK (SIDE-BY-SIDE IN LANDSCAPE) */}
         <section className="lg:hidden mahjong-mobile-portrait-dock w-full max-w-[580px] mx-auto rounded-2xl bg-[#1D100A]/95 border border-[#C9972C]/45 p-2.5 sm:p-3.5 pb-[max(0.65rem,env(safe-area-inset-bottom))] space-y-2.5 shrink-0 shadow-xl">
-          {/* Row 1: Saldo / Menang + Quick Controls */}
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
             <div className="min-w-0 font-mono tabular-nums leading-tight">
               <div className="text-[10px] text-[#A7B8AD] font-sans">
@@ -933,7 +940,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* Row 2: Generous Touch Bet Stepper + Primary PUTAR */}
           <div className="flex items-center justify-between gap-2.5">
             <div className="flex items-center gap-1.5 bg-[#071F13] p-1 rounded-xl border border-[#C9972C]/35">
               <button
@@ -978,9 +984,7 @@ export default function App() {
                 ? 'MEMUTAR...'
                 : activeFreeSpins > 0
                   ? `GRATIS (${activeFreeSpins})`
-                  : isAuthenticated
-                    ? 'PUTAR'
-                    : 'MASUK ADELLATOTO'}
+                  : 'PUTAR'}
             </button>
           </div>
         </section>
@@ -995,11 +999,7 @@ export default function App() {
               </h2>
             </div>
 
-            {authStatus === 'INITIALIZING' || authStatus === 'AUTHENTICATING' ? (
-              <div className="p-3 rounded-xl bg-[#071F13] border border-white/10 text-xs text-[#D6C7A9]">
-                Memverifikasi sesi ADELLATOTO...
-              </div>
-            ) : isAuthenticated ? (
+            {isAuthenticated ? (
               <div className="space-y-3">
                 <div className="p-3.5 rounded-xl bg-[#071F13] border border-[#145437] space-y-1.5">
                   <div className="flex items-center justify-between text-xs">
@@ -1036,17 +1036,17 @@ export default function App() {
               <div className="space-y-3">
                 <div className="p-3.5 rounded-xl bg-[#071F13] border border-white/10 text-xs text-[#D6C7A9] leading-relaxed">
                   {authError ||
-                    'Game Mahjong tidak menyediakan pendaftaran atau login terpisah. Masuk melalui website utama ADELLATOTO untuk bermain dengan saldo akun Anda.'}
+                    'Sesi akun ADELLATOTO belum terhubung. Buka permainan ini dari tombol Mahjong di beranda ADELLATOTO setelah login.'}
                 </div>
-
-                <button
-                  type="button"
-                  onClick={redirectToAdellatotoLogin}
-                  className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-gradient-to-b from-[#F6D365] to-[#C9972C] text-[#1C0F0A] font-bold text-xs sm:text-sm tracking-wide flex items-center justify-center gap-2 hover:brightness-105 transition-all"
+                <a
+                  href={adellatotoReturnUrl}
+                  target="_top"
+                  rel="noopener"
+                  className="w-full min-h-[42px] px-4 py-2 rounded-xl bg-[#2A1810] border border-[#C9972C]/50 text-[#FFE49E] text-xs font-bold flex items-center justify-center gap-2 hover:border-[#E5B84B] transition-colors"
                 >
-                  <LogIn className="w-4 h-4" />
-                  <span>LOGIN ADELLATOTO</span>
-                </button>
+                  <ExternalLink className="w-4 h-4" />
+                  <span>Kembali ke ADELLATOTO</span>
+                </a>
               </div>
             )}
           </div>
