@@ -1,0 +1,8 @@
+{
+  "name": "ADELLATOTO Mahjong",
+  "description": "Game Mahjong Ways dan 1024 Cara resmi ADELLATOTO dengan autentikasi lintas domain Firebase dan saldo tervalidasi backend.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

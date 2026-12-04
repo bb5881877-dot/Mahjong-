@@ -1,0 +1,127 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Cinzel", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-jade-950: #04150d;
+  --color-jade-900: #082919;
+  --color-jade-800: #0d3b26;
+  --color-jade-700: #145437;
+  --color-gold-300: #ffe49e;
+  --color-gold-400: #f6d365;
+  --color-gold-500: #e5b84b;
+  --color-gold-600: #c9972c;
+  --color-mahogany-950: #1c0f0a;
+  --color-mahogany-900: #2a1810;
+  --color-mahogany-800: #3e2318;
+  --color-mahogany-700: #5c3422;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #061d12;
+    color: #f7f1e1;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@keyframes tile-drop-in {
+  0% {
+    opacity: 0;
+    transform: translateY(-28px) scale(0.94);
+  }
+  70% {
+    opacity: 1;
+    transform: translateY(3px) scale(1.01);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes tile-win-pulse {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 2px rgba(246, 211, 101, 0.9), 0 0 18px rgba(229, 184, 75, 0.55);
+  }
+  50% {
+    transform: scale(1.05);
+    box-shadow: 0 0 0 3px rgba(255, 228, 158, 1), 0 0 28px rgba(246, 211, 101, 0.85);
+  }
+}
+
+@keyframes gold-transform-flip {
+  0% {
+    transform: rotateY(0deg) scale(1);
+  }
+  50% {
+    transform: rotateY(90deg) scale(1.08);
+  }
+  100% {
+    transform: rotateY(0deg) scale(1);
+  }
+}
+
+@keyframes reel-blur-spin {
+  0% {
+    transform: translateY(-10%);
+    opacity: 0.72;
+  }
+  50% {
+    transform: translateY(8%);
+    opacity: 0.88;
+  }
+  100% {
+    transform: translateY(-10%);
+    opacity: 0.72;
+  }
+}
+
+.animate-tile-drop {
+  animation: tile-drop-in 240ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.animate-tile-win {
+  animation: tile-win-pulse 680ms ease-in-out infinite;
+}
+
+.animate-gold-flip {
+  animation: gold-transform-flip 420ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-reel-spin {
+  animation: reel-blur-spin 160ms linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-tile-drop,
+  .animate-tile-win,
+  .animate-gold-flip,
+  .animate-reel-spin {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* Custom subtle scrollbars for ledger/paytable drawers */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #082014;
+}
+::-webkit-scrollbar-thumb {
+  background: #5c3422;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #c9972c;
+}
