@@ -103,6 +103,7 @@ const DEFAULT_ALLOWED_ORIGINS = [
   'https://adellatoto.web1337.net',
   'https://www.adellatoto.web1337.net',
   'https://mahjong2-mauve.vercel.app',
+  'https://mahjong-9qmo.vercel.app',
 ];
 
 const EXCHANGE_CODE_TTL_MS = 60_000; // 60 seconds short-lived one-time code
