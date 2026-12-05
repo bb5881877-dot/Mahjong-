@@ -7,18 +7,9 @@
 (function (global) {
   'use strict';
 
-  var DEFAULT_GAME_ORIGIN = 'https://mahjong2-mauve.vercel.app';
+  // The game is hosted separately from the ADELLATOTO main site.
+  var DEFAULT_GAME_ORIGIN = 'https://mahjong-9qmo.vercel.app';
   var GAME_ORIGIN = DEFAULT_GAME_ORIGIN;
-  try {
-    if (document.currentScript && document.currentScript.src) {
-      var scriptOrigin = new URL(document.currentScript.src).origin;
-      if (scriptOrigin && scriptOrigin !== 'null') {
-        GAME_ORIGIN = scriptOrigin;
-      }
-    }
-  } catch (_originErr) {
-    GAME_ORIGIN = DEFAULT_GAME_ORIGIN;
-  }
 
   function resolveFirebaseAuth(customAuth) {
     if (customAuth && typeof customAuth.onAuthStateChanged === 'function') {
